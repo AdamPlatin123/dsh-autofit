@@ -187,7 +187,8 @@ test('snapshot uses only a declared dependency, verified installed package name,
   for (const n of ['p', 'dsh-autofit', '@deepseek-ai/dsh', 'not-declared']) set('1.0.0', n)
   put('node_modules/alias', { name: '@deepseek-ai/dsh', version: '1.0.0' })
   const snap = await watcher.snapshotInstalled('p', '1.0.0')
-  assert.equal(snap.dir, realpathSync(path.join(profileDir, 'node_modules/p')))
+  // fs.promises.realpath uses native normalization, including expansion of Windows 8.3 temp paths.
+  assert.equal(snap.dir, realpathSync.native(path.join(profileDir, 'node_modules/p')))
   assert.equal(snap.origin, 'git')
   assert.equal('spec' in snap, false)
   assert.equal(await watcher.snapshotInstalled('p', '2.0.0'), null)
