@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Autofit · Plugin trials and repairs",
+    "description": "Check version requirements before upgrading DSH. Try plugins in a temporary profile, diagnose load errors and retest repaired copies.",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -435,3 +435,58 @@ test('facets count catalog ids that collide with Object.prototype names', () => 
   assert.equal(Object.getPrototypeOf(r.facets.categories), Object.prototype, 'no pollution, plain object')
   assert.equal(queryCatalog(buildIndex(items), { category: '__proto__' }).total, 1)
 })
+
+test('selecting a market changes the offered version and trust on the returned page only', () => {
+  const { items } = mergeCatalog([
+    src('builtin', [off('builtin', 'example', { version: '2.0.0', repo: 'o/r' })], 'builtin'),
+    src('host', [git('host', 'example', 'https://github.com/o/r', { repo: 'o/r', compatible: false })], 'host'),
+    src('community', [off('community', 'example', { version: '3.0.0', repo: 'o/r' })], 'browse'),
+  ])
+  const index = buildIndex(items)
+  const chosen = opts => {
+    const { items: [item] } = queryCatalog(index, opts)
+    const offer = item.offers[item.chosen]
+    return [offer.sourceId, offer.version, offer.install.kind, offer.trust, offer.compatible]
+  }
+  const original = ['builtin', '2.0.0', 'npm', 'builtin', undefined]
+  const host = ['host', '1.0.0', 'git', 'host', false]
+  assert.deepEqual(chosen({}), original)
+  assert.deepEqual(chosen({ sources: ['host'] }), host)
+  assert.deepEqual(chosen({ sources: ['host'], disableSourceProjection: true }), original, 'legacy response from cached query')
+  assert.deepEqual(chosen({ sources: ['host'], sort: 'name' }), host)
+  assert.deepEqual(chosen({ sources: ['community', 'host'] }), host, 'priority among the selected sources')
+  assert.deepEqual(chosen({ sources: ['host'], predicate: item => item === items[0] }), host)
+  assert.deepEqual(chosen({ sources: ['community'] }), ['community', '3.0.0', 'npm', 'browse', undefined])
+  assert.deepEqual(chosen({}), original)
+  assert.equal(items[0].chosen, 0)
+})
+
+test('an incompatible market default never silently becomes a different same-name install', () => {
+  const { items } = mergeCatalog([
+    src('host', [off('host', 'a', { compatible: false })], 'host'),
+    src('other', [off('other', 'a', { version: '2.0.0' })], 'trusted'),
+  ])
+  const index = buildIndex(items)
+  const [original] = queryCatalog(index).items
+  assert.equal(original.offers[original.chosen].compatible, false)
+  const [selected] = queryCatalog(index, { sources: ['other'] }).items
+  assert.equal(selected.offers[selected.chosen].install.spec, 'a@2.0.0')
+  assert.notEqual(selected.offers[selected.chosen].compatible, false)
+})
+
+test('Git packages at root, case-sensitive directories and other hosts keep distinct update identities', () => {
+  for (const [url, repo] of [['https://github.com/o/r', 'o/r'], ['https://gitlab.com/o/r', null]]) {
+    const leaves = [null, 'Packages/Example', 'packages/example']
+    const sources = leaves.map((directory, i) => {
+      const id = 'market-' + i
+      const offering = git(id, 'plugin', url, { directory, repo })
+      if (directory) offering.install.spec += '&path:/' + directory
+      return src(id, [offering])
+    })
+    const { items } = mergeCatalog(sources)
+    assert.equal(items.length, 3)
+    assert.equal(new Set(items.map(item => item.key)).size, 3)
+    assert.ok(items.every(item => item.conflict && item.offers.length === 1))
+    if (repo) assert.deepEqual(items.map(item => item.directory), leaves)
+  }
+})

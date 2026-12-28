@@ -161,7 +161,7 @@ test('loadSource: fresh load writes the cache; a 304 reuses it', async () => {
     assert.ok(first.offerings.length >= 5)
     assert.ok(first.offerings.every((o) => o.sourceId === 'who'))
     const cache = JSON.parse(readFileSync(path.join(dataDir, 'sources-cache', 'who.json'), 'utf8'))
-    assert.equal(cache.v, 2)
+    assert.equal(cache.v, 3)
     assert.equal(cache.offerings.length, first.offerings.length)
 
     const second = await loadSource(source, { dataDir, now: () => NOW() + 1000, hostVersion: '0.2.1-rc.2' })
@@ -170,6 +170,10 @@ test('loadSource: fresh load writes the cache; a 304 reuses it', async () => {
     assert.equal(second.meta.okAt, NOW() + 1000)
     assert.deepEqual(second.offerings, first.offerings)
     assert.deepEqual(second.meta.categories, first.meta.categories)
+
+    writeFileSync(path.join(dataDir, 'sources-cache', 'who.json'), JSON.stringify({ ...cache, v: 2 }))
+    await loadSource(source, { dataDir, now: NOW, hostVersion: '0.2.1-rc.2' })
+    assert.equal(hits.at(-1).inm, null, 'old market caches lack the blocked-version marker')
 
     await loadSource(source, { dataDir, now: NOW, hostVersion: '0.1.5' })
     assert.equal(hits.at(-1).inm, null, 'a cache built for another host version is not revalidated')
@@ -388,7 +392,7 @@ test('source changes: add, trust, priority, enable, remove, save and load round 
     let sources = await loadSourceConfig(dataDir, { hostMarkets: ['https://market.example/index.json', 'ftp://x', 'https://market.example/index.json#a'] })
     const host = sources.find((s) => s.kind === 'host-market')
     assert.equal(sources.filter((s) => s.kind === 'host-market').length, 1, 'invalid and duplicate host URLs dropped')
-    assert.equal(host.trust, 'host')
+    assert.equal(host.trust, 'browse')
     assert.equal(host.priority, 20)
     assert.match(host.id, /^host-[0-9a-f]{10}$/)
 
@@ -449,7 +453,7 @@ test('applySourceChange: every validation error code', async () => {
   assert.equal(code({ add: { url: 'https://b.example/i.json', title: 5 } }), 'invalid')
   assert.equal(code({ add: 'https://b.example/i.json' }), 'invalid')
   assert.equal(code({ id: 'awesome', trust: 'browse' }), 'invalid', 'builtin trust is fixed')
-  assert.equal(code({ id: host, trust: 'trusted' }), 'invalid', 'host trust is fixed')
+  assert.equal(code({ id: host, trust: 'trusted' }), 'accepted', 'a configured DSH source requires explicit trust')
   assert.equal(code({ id: 'npm', trust: 'host' }), 'invalid')
   assert.equal(code({ id: 'npm', priority: 1.5 }), 'invalid')
   assert.equal(code({ id: 'npm', priority: -1 }), 'invalid')

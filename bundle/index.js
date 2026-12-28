@@ -2,7 +2,7 @@
  * Host half of the dsh-autofit bundle.
  *
  * Authenticated, Client-callable routes (exact Connection Fetch routes; owner Peer only):
- *   POST /api/autofit/check    { spec }                 L1/L2 trial of one spec
+ *   POST /api/autofit/check    { spec } or { installed: { name, version } }   L1/L2 trial
  *   POST /api/autofit/fix      { spec, allowBuilds? }   trial → repair → re-trial (lib/autofix)
  *   POST /api/autofit/catalog  { q?, offset?, limit?, sources?, category?, radar?, sort?, installed?, itemKeys? }
  *                                                       merged catalog of every enabled source + radar verdicts
@@ -31,16 +31,20 @@ import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { claimInstall, expireClaim } from '../lib/jobs.js'
+import { parseMarketIntent } from '../lib/market-button.js'
 import { autofix, autofitPipeline, testedSpec } from '../lib/autofix/index.js'
 import { randomUUID } from 'node:crypto'
+import { installedReport } from '../lib/targets/installed.js'
 import { installWatcher } from '../lib/watch.js'
+import { applyGoStatus } from '../lib/targets/go.js'
 import { dshPackageDir } from '../lib/describe.js'
 import { probe } from '../lib/probe/index.js'
 import { sweepStale } from '../lib/probe/cleanup.js'
-import { catalogRequest, catalogUnavailable, chipPredicate, hostMarketList, isFresh, jobGate, legacyView, offersPlugins, sourceStatus, wireItem } from '../lib/sources/catalog.js'
+import { catalogRequest, catalogUnavailable, chipPredicate, hostMarketList, isFresh, legacyView, offerGate, offersPlugins, sourceReady, sourceStatus, wireItem } from '../lib/sources/catalog.js'
 import { buildIndex, mergeCatalog, queryCatalog } from '../lib/sources/merge.js'
+import { rankedPresets } from '../lib/sources/ranking.js'
 import { presetStatus, resolvePresetChange } from '../lib/sources/presets.js'
-import { applySourceChange, loadSource, loadSourceConfig, probeSource, saveSourceConfig } from '../lib/sources/store.js'
+import { applySourceChange, hostOfferMatches, loadHostMarket, loadSource, loadSourceConfig, probeSource, saveSourceConfig } from '../lib/sources/store.js'
 
 /** Connection must exist for a browser-callable route; otherwise this row stays inactive. */
 export const inject = ['connection']
@@ -201,6 +205,7 @@ export function apply(ctx) {
   const catalog = { config: null, configLoading: null, configGen: 0, states: new Map(), merged: null, gen: 0 }
   /** Index URLs the host's optional plugin-market service is configured with: [{ url, title, description, error }]. */
   let hostMarkets = []
+  let marketScope = null
   let hostVersionCache
 
   /** The running DSH version (package.json next to the launcher), or null; sources choose versions for it. */
@@ -226,7 +231,7 @@ export function apply(ctx) {
 
   /** The effective source config, read from disk (the latest saved state) with the current host markets. */
   function readSourceConfig() {
-    return loadSourceConfig(dataDir(), { hostMarkets: hostMarkets.map((m) => m.url) })
+    return loadSourceConfig(dataDir(), { hostMarkets })
   }
 
   async function sourceConfig() {
@@ -234,7 +239,11 @@ export function apply(ctx) {
     if (catalog.configLoading) return catalog.configLoading
     const gen = catalog.configGen
     const loading = readSourceConfig()
-      .then((list) => { if (gen === catalog.configGen) catalog.config = list; return list })
+      .then((list) => {
+        if (gen !== catalog.configGen) return sourceConfig()
+        catalog.config = list
+        return list
+      })
       .finally(() => { if (catalog.configLoading === loading) catalog.configLoading = null })
     catalog.configLoading = loading
     return loading
@@ -254,17 +263,25 @@ export function apply(ctx) {
     const prev = catalog.states.get(source.id)
     if (prev?.loading) return prev.loading
     if (!force && isFresh(prev, Date.now())) return Promise.resolve(prev)
-    const loading = loadSource(source, { dataDir: dataDir(), hostVersion: hostVersion() ?? undefined })
+    const scope = marketScope
+    const market = source.kind === 'host-market' ? scope?.pluginMarket : null
+    const version = hostVersion() ?? undefined
+    const active = () => marketScope === scope && catalog.states.get(source.id)?.loading === loading
+    // Native HTTP and Git indexes share the Host's validated, cached document. A native error
+    // must never trigger a separate HTTP/Git download. Older list-only services still support HTTP.
+    const loading = Promise.resolve().then(() => typeof market?.search === 'function'
+      ? loadHostMarket(source, market, { hostVersion: version, refresh: force, active })
+      : loadSource(source, { dataDir: dataDir(), hostVersion: version }))
       .then((r) => {
         // A 304 validates what was on disk, not necessarily the snapshot this process indexed.
         const same = r.reusedFrom && prev?.meta?.okAt === r.reusedFrom && prev.meta.url === r.meta.url &&
           prev.meta.hostVersion === r.meta.hostVersion && prev.meta.etag === r.meta.etag && !prev.meta.partial
-        return { at: Date.now(), meta: r.meta, offerings: same ? prev.offerings : r.offerings ?? null,
+        return { kind: source.kind, at: Date.now(), meta: r.meta, offerings: same ? prev.offerings : r.offerings ?? null,
           radar: same ? prev.radar : r.radar ?? null, gen: same ? prev.gen : ++catalog.gen }
       })
       .catch((err) => {
         log?.warn?.(`dsh-autofit: source ${source.id} failed to load: ${err?.message ?? err}`)
-        return { at: Date.now(), meta: { ...(prev?.meta ?? {}), state: prev?.offerings?.length || prev?.radar?.size ? 'stale' : 'failed', error: { code: 'internal', message: text(err?.message ?? err, 600) } },
+        return { kind: source.kind, at: Date.now(), meta: { ...(prev?.meta ?? {}), state: prev?.offerings?.length || prev?.radar?.size ? 'stale' : 'failed', error: { code: err?.code ?? 'internal', message: text(err?.message ?? err, 600) } },
           offerings: prev?.offerings ?? [], radar: prev?.radar ?? new Map(), gen: ++catalog.gen }
       })
       .then((next) => {
@@ -272,26 +289,25 @@ export function apply(ctx) {
         if (catalog.states.get(source.id)?.loading === loading) catalog.states.set(source.id, next)
         return next
       })
-    catalog.states.set(source.id, { ...(prev ?? {}), loading })
+    catalog.states.set(source.id, { ...(prev ?? {}), kind: source.kind, address: source.urls?.[0], loading })
     return loading
   }
 
   /**
-   * Load every enabled source (`force` reloads them, or only source `id`), merge and index.
+   * Load every enabled source (`force` reloads them), merge and index.
    * @returns `{ index, rows, source, radarAt }`: rows = per-source status, source = URL of the top source with data.
    */
-  async function loadCatalog({ force = false, id = null, log } = {}) {
+  async function loadCatalog({ force = false, log } = {}) {
     const generation = catalog.configGen
     const config = await sourceConfig()
-    if (generation !== catalog.configGen) return loadCatalog({ force, id, log })
+    if (generation !== catalog.configGen) return loadCatalog({ force, log })
     const enabled = config.filter((s) => s.enabled !== false && (offersPlugins(s) || s.kind === 'radar-overlay'))
     const waits = []
     for (const s of enabled) {
-      const forced = force && (!id || s.id === id)
-      const load = loadOne(s, { force: forced, log })
+      const load = loadOne(s, { force, log })
       // Wait for a forced reload and for a source that has never finished loading; a source with data is served as
       // is while its due reload runs on (loadOne never rejects; the catch is a guard for this background path).
-      if (forced || !Number.isFinite(catalog.states.get(s.id)?.at)) waits.push(load)
+      if (force || !Number.isFinite(catalog.states.get(s.id)?.at)) waits.push(load)
       else load.catch(() => {})
     }
     await Promise.all(waits)
@@ -304,7 +320,8 @@ export function apply(ctx) {
     const sig = [...plugin.map((s) => `${s.id}:${s.trust}:${catalog.states.get(s.id)?.gen ?? 0}`), `radar:${radar?.gen ?? 0}`].join('|')
     if (!catalog.merged || catalog.merged.sig !== sig) {
       const merged = mergeCatalog(plugin.map((s) => ({ id: s.id, trust: s.trust, offerings: catalog.states.get(s.id)?.offerings ?? [] })), { radar: radar?.radar ?? null })
-      catalog.merged = { sig, index: buildIndex(merged.items) }
+      const generations = new Map(plugin.map(s => [s.id, catalog.states.get(s.id)?.gen]))
+      catalog.merged = { sig, index: buildIndex(merged.items), generations }
     }
     const top = plugin.map((s) => catalog.states.get(s.id)?.meta).find((m) => m?.url && m.count > 0)
     return { index: catalog.merged.index, merged: catalog.merged, config, rows: sourceStatus(config, catalog.states), source: top?.url ?? null, radarAt: radar?.meta?.generatedAt ?? null }
@@ -317,6 +334,34 @@ export function apply(ctx) {
       c.merged.legacy = legacyView(c.index.items, (id) => rank.get(id) ?? Infinity)
     }
     return c.merged.legacy
+  }
+
+  /** Card authorization uses only currently advertised offers. Avoid loading any other source. */
+  async function catalogJobGate(input, { verifyEntry = true } = {}) {
+    if (input.sourceId == null && input.key == null) return { ok: true }
+    const generation = catalog.configGen
+    const stale = { ok: false, status: 409, code: 'autofit/stale-offer', message: 'Refresh the catalog and select the current offer.' }
+    try {
+      const config = await sourceConfig()
+      if (generation !== catalog.configGen) return stale
+      const check = () => offerGate(input, config, catalog.merged, catalog.states)
+      const gate = check()
+      if (!gate.ok || !verifyEntry) return gate
+      const source = config.find(s => s.id === input.sourceId)
+      const market = source?.kind === 'host-market' ? marketScope?.pluginMarket : null
+      if (typeof market?.entry !== 'function') return gate
+      const state = catalog.states.get(input.sourceId)
+      const ok = await hostOfferMatches(source, market, gate.name, input.spec, hostVersion() ?? undefined).catch(() => false)
+      if (generation !== catalog.configGen) return stale
+      if (!ok) {
+        if (state === catalog.states.get(input.sourceId)) {
+          state.meta = { ...state.meta, state: 'stale', error: { code: stale.code, message: stale.message } }
+          state.at = Date.now()
+        }
+        return stale
+      }
+      return check()
+    } catch { return stale }
   }
 
   /** Names of every dependency of the current profile (for the `installed` chip), or null without a profile. */
@@ -363,6 +408,11 @@ export function apply(ctx) {
         do {
           while (running && !job.controller.signal.aborted) await running.catch(() => {})
           if (job.controller.signal.aborted) { job.status = 'cancelled'; return }
+          if (job.sourceId) {
+            const gate = await catalogJobGate(job, { verifyEntry: false })
+            if (!gate.ok) throw new Error(gate.message)
+            if (job.controller.signal.aborted) { job.status = 'cancelled'; return }
+          }
           out = await exclusive(() => autofitPipeline(spec, {
             probe: { bin: dshLauncher(), env: trialEnv(), pnpm: where.packageManager, allowBuilds },
             llm, model, outDir: path.join(dataDir(), 'patched'), onEvent: push, signal: job.controller.signal,
@@ -386,13 +436,47 @@ export function apply(ctx) {
 
   const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
 
-  async function readSpec(request) {
+  async function readSpec(request, { detail = false, allowIntent = false } = {}) {
     let payload
     try { payload = await request.json() } catch { return { error: json(failure('autofit/invalid-json', 'The request body must be JSON.', { field: 'body' }), 400) } }
-    const spec = typeof payload?.spec === 'string' ? payload.spec.trim() : ''
+    if (payload && Object.hasOwn(payload, 'installed')) {
+      const { name, version } = payload.installed ?? {}
+      const allowed = detail && !['spec', 'key', 'sourceId', 'allowBuilds'].some(k => Object.hasOwn(payload, k))
+      if (allowed && payload.trial !== true) return { current: { name, version } }
+      const pinned = allowed ? await watcher.resolveInstalled(name, version) : null
+      if (!pinned) return { error: json(failure('autofit/unknown-origin', 'Cannot confirm the installed version and its original source.'), 400) }
+      return { spec: pinned.spec, expected: pinned, allowBuilds: [] }
+    }
+    const raw = typeof payload?.spec === 'string' ? payload.spec : ''
+    if (/[\x00-\x1f\x7f-\x9f]/.test(raw)) return { error: json(failure('autofit/invalid-spec', 'Control characters are not allowed in a plugin spec.'), 400) }
+    const spec = raw.trim()
+    if (/^autofit:/i.test(spec)) {
+      const invalid = () => ({ error: json(failure('autofit/invalid-intent', 'Expected only an exact Autofit market request in job/start.'), 400) })
+      if (!allowIntent || raw !== spec || Object.hasOwn(payload, 'key') || Object.hasOwn(payload, 'sourceId') ||
+        (Object.hasOwn(payload, 'allowBuilds') && (!Array.isArray(payload.allowBuilds) || payload.allowBuilds.length))) return invalid()
+      let intent
+      try { intent = parseMarketIntent(spec) } catch { return invalid() }
+      if (!intent) return invalid()
+      // Resolve only against the user's active catalog. A hand-off cannot add, refresh or trust a source.
+      let preset
+      try { preset = presetStatus(await sourceConfig()).find(p => p.id === intent.presetId) }
+      catch { return { error: json(failure('autofit/sources-unavailable', 'Cannot read the configured market sources.'), 409) } }
+      if (!preset?.sourceId) return { error: json(failure('autofit/unknown-source', 'Add this market in Sources and open its catalog first.'), 409) }
+      const stale = () => ({ error: json(failure('autofit/stale-offer', 'Refresh the catalog and select one exact offer from this source.'), 409) })
+      let key = null
+      for (const item of catalog.merged?.index.items ?? []) {
+        for (const offer of item.offers) {
+          if (offer.sourceId !== preset.sourceId || offer.install?.spec !== intent.spec) continue
+          if (key !== null) return stale()
+          key = item.key
+        }
+      }
+      if (!key) return stale()
+      return { key, sourceId: preset.sourceId, spec: intent.spec, allowBuilds: [] }
+    }
     if (!spec || spec.length > 2000 || spec.startsWith('-')) return { error: json(failure('autofit/invalid-spec', 'A plugin spec (not an option) of at most 2000 characters is required.', { field: 'spec' }), 400) }
     const allowBuilds = Array.isArray(payload?.allowBuilds) ? payload.allowBuilds.filter((b) => typeof b === 'string' && /^(@[\w.-]+\/)?[\w.-]+$/.test(b)).slice(0, 20) : []
-    // A job started from a catalog card names the item key and the offer's source (for the trust gate, jobGate).
+    // A job started from a catalog card names the item key and the offer's source.
     const key = payload?.key ?? null
     const sourceId = payload?.sourceId ?? null
     return { spec, allowBuilds, key, sourceId }
@@ -401,6 +485,7 @@ export function apply(ctx) {
   // The Host process does not carry DSH_PROFILE_DIR (that is set for agent shell calls); ProfileContext does.
   try {
     const profile = ctx.get('profileContext')
+    if (profile?.name) where.profileName = profile.name
     if (profile?.dir) where.profileDir = profile.dir
     if (profile?.home) where.home = profile.home
     if (profile?.installAnchor) where.installAnchor = profile.installAnchor
@@ -421,6 +506,7 @@ export function apply(ctx) {
       })
     },
   })
+  applyGoStatus(ctx, { hostVersion: hostVersion(), listChecks: where.profileDir ? watcher.list : null })
   const reg = (route) => ctx.effect(() => ctx.connection.fetch.register(route), `dsh-autofit: ${route.path}`)
 
   // Host markets: the pluginMarket service exists only with @deepseek-ai/dsh-experimental-plugin-market-bundle.
@@ -428,17 +514,32 @@ export function apply(ctx) {
   try {
     if (typeof ctx.inject === 'function') {
       ctx.inject(['pluginMarket'], (scope) => {
+        const replace = next => {
+          const changed = marketScope !== scope || JSON.stringify(next) !== JSON.stringify(hostMarkets)
+          if (!changed) return
+          const keep = new Set(next.map(m => m.url))
+          for (const [id, state] of catalog.states) {
+            if (state.kind === 'host-market' && (marketScope !== scope || !keep.has(state.address ?? state.meta?.url))) catalog.states.delete(id)
+          }
+          marketScope = scope
+          hostMarkets = next
+          invalidateConfig()
+        }
+        replace([])
         const sync = () => {
+          if (marketScope !== scope) return
           let next = []
           // listIndexes() is synchronous on Host and never fetches; wrapped anyway (background path).
           try { next = hostMarketList(scope.pluginMarket?.listIndexes?.()) } catch (err) { log?.warn?.(`dsh-autofit: host markets: ${err?.message ?? err}`) }
-          const changed = next.map((m) => m.url).join('\n') !== hostMarkets.map((m) => m.url).join('\n')
-          hostMarkets = next
-          if (changed) invalidateConfig()
+          replace(next)
         }
         sync()
         scope.on?.('plugin-market/changed', () => { try { sync() } catch { /* never throw from an event */ } })
-        scope.effect?.(() => () => { if (hostMarkets.length) { hostMarkets = []; invalidateConfig() } }, 'dsh-autofit: host markets')
+        scope.effect?.(() => () => {
+          if (marketScope !== scope) return
+          replace([])
+          marketScope = null
+        }, 'dsh-autofit: host markets')
       })
     }
   } catch (err) { log?.warn?.(`dsh-autofit: plugin-market service not usable: ${err?.message ?? err}`) }
@@ -446,11 +547,25 @@ export function apply(ctx) {
   reg({
     path: ROUTES.check, methods: ['POST'], requestBody: 'buffered',
     fetch: async (request) => {
-      const input = await readSpec(request)
+      const input = await readSpec(request, { detail: true })
       if (input.error) return input.error
       try {
-        const out = await exclusive(() => probe(input.spec, { bin: dshLauncher(), env: trialEnv(), pnpm: where.packageManager, allowBuilds: input.allowBuilds }))
+        if (input.current) {
+          let manager
+          try { manager = ctx.get('pluginManager') } catch { /* older runtime */ }
+          const report = await installedReport({ watcher, manager, ...input.current, profile: where.profileName, dsh: hostVersion() })
+          return report ? json({ ok: true, value: report })
+            : json(failure('autofit/unknown-origin', 'No matching installed package or runtime record.'), 400)
+        }
+        const out = await exclusive(() => probe(input.spec, { bin: dshLauncher(), env: trialEnv(), pnpm: where.packageManager,
+          expected: input.expected, allowBuilds: input.allowBuilds }))
         if (out.busy) return json(failure('autofit/busy', 'Another Autofit check is already running.', { retryable: true }), 409)
+        if (input.expected) {
+          const item = await watcher.resolveInstalled(input.expected.dependencyName ?? input.expected.name, input.expected.version)
+          if (item?.fingerprint !== input.expected.fingerprint)
+            return json(failure('autofit/unknown-origin', 'Installed package changed while the trial was running.'), 409)
+          return json({ ok: true, value: summarize(out.value) })
+        }
         const value = { ...summarize(out.value), requestedSpec: input.spec }
         if (value.verdict === 'fail') value.repairSpec = testedSpec(input.spec, value.L1.describe)
         if (value.verdict === 'pass') {
@@ -497,13 +612,19 @@ export function apply(ctx) {
         if (down) return json(failure('autofit/catalog-unavailable', down, { sourceStatus: c.rows }), 502)
         const chip = chipPredicate(req, installedNames())
         const legacy = req.itemKeys ? null : legacyItems(c)
-        const predicate = legacy ? (chip ? (it) => legacy.has(it) && chip(it) : (it) => legacy.has(it)) : chip
+        const now = Date.now()
+        const ready = id => sourceReady(catalog.states.get(id), now)
+        const predicate = legacy ? it => legacy.has(it) && ready(it.offers[it.chosen].sourceId) && (!chip || chip(it)) : chip
         const r = queryCatalog(c.index, {
           q: req.q, sources: req.sources, category: req.category, radar: req.radar, sort: req.sort,
-          offset: req.offset, limit: req.limit, predicate,
+          offset: req.offset, limit: req.limit, predicate, disableSourceProjection: !!legacy,
         })
         return json({ ok: true, value: {
-          total: r.total, items: r.items.map(wireItem), offset: req.offset, limit: req.limit, source: c.source, radarAt: c.radarAt,
+          total: r.total, items: r.items.map(item => {
+            const row = wireItem(item)
+            if (!ready(row.chosenSource)) row.stale = true
+            return row
+          }), offset: req.offset, limit: req.limit, source: c.source, radarAt: c.radarAt,
           facets: r.facets, sourceStatus: c.rows,
         } })
       } catch (error) {
@@ -543,9 +664,10 @@ export function apply(ctx) {
 
   reg({
     path: ROUTES.sourcesPresets, methods: ['POST'], requestBody: 'buffered',
-    fetch: async () => {
+    fetch: async (request) => {
       try {
-        return json({ ok: true, value: { presets: presetStatus(await sourceConfig()) } })
+        const refresh = (await request.json().catch(() => null))?.refreshStars === true
+        return json({ ok: true, value: await rankedPresets(presetStatus(await sourceConfig()), dataDir(), { refresh }) })
       } catch (error) {
         return json(failure('autofit/sources-unavailable', text(error?.message ?? error, 800)), 500)
       }
@@ -584,8 +706,13 @@ export function apply(ctx) {
       const b = await body(request)
       const id = typeof b?.id === 'string' ? b.id : null
       try {
-        if (id && !(await sourceConfig()).some((s) => s.id === id)) return json(failure('autofit/source-not-found', `No source ${text(id, 100)}.`), 404)
-        const c = await loadCatalog({ force: true, id, log })
+        if (id) {
+          const source = (await sourceConfig()).find(s => s.id === id)
+          if (!source) return json(failure('autofit/source-not-found', `No source ${text(id, 100)}.`), 404)
+          if (source.enabled !== false) await loadOne(source, { force: true, log })
+          return json({ ok: true, value: await sourcesValue() })
+        }
+        const c = await loadCatalog({ force: true, log })
         return json({ ok: true, value: { sources: c.rows, hostMarkets } })
       } catch (error) {
         log?.warn?.(`dsh-autofit: source refresh: ${error?.message ?? error}`)
@@ -608,12 +735,10 @@ export function apply(ctx) {
   reg({
     path: ROUTES.jobStart, methods: ['POST'], requestBody: 'buffered',
     fetch: async (request) => {
-      const input = await readSpec(request)
+      const input = await readSpec(request, { allowIntent: true })
       if (input.error) return input.error
       if (input.sourceId !== null || input.key !== null) {
-        let config = []
-        try { config = await sourceConfig() } catch (err) { log?.warn?.(`dsh-autofit: source config: ${err?.message ?? err}`) }
-        const gate = jobGate({ sourceId: input.sourceId, key: input.key }, config)
+        const gate = await catalogJobGate(input)
         if (!gate.ok) return json(failure(gate.code, gate.message, { sourceId: text(input.sourceId, 100) }), gate.status)
       }
       const permissions = [...new Set(input.allowBuilds)].sort().join(',')
@@ -654,6 +779,13 @@ export function apply(ctx) {
       const b = await body(request)
       const job = jobs.get(String(b?.id ?? ''))
       if (!job) return json(failure('autofit/no-job', 'Unknown job.'), 404)
+      if (job.sourceId && ['ready', 'review'].includes(job.status)) {
+        const gate = await catalogJobGate(job)
+        if (!gate.ok && ['ready', 'review'].includes(job.status)) {
+          job.status = 'failed'
+          job.events.push({ type: 'done', at: Date.now(), outcome: 'error', reason: gate.message })
+        }
+      }
       const claimed = claimInstall(job, b?.approved)
       return json({ ok: true, value: { claimed, job: jobView(job, job.firstEvent + job.events.length) } })
     },

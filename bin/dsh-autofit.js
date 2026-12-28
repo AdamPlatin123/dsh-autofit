@@ -14,12 +14,38 @@ import { autofix } from '../lib/autofix/index.js'
 const argv = process.argv.slice(2)
 const flag = (name) => argv.includes(`--${name}`)
 const value = (name) => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : undefined }
-const positional = argv.filter((a, i) => !a.startsWith('--') && !['--allow-builds', '--bin', '--home', '--phase', '--out', '--dsh', '--node', '--profile'].includes(argv[i - 1]))
+const positional = argv.filter((a, i) => !a.startsWith('--') && !['--allow-builds', '--bin', '--home', '--phase', '--out', '--dsh', '--node', '--profile', '--platform', '--arch'].includes(argv[i - 1]))
 const [cmd, spec] = positional
 
 const ICON = { clean: '✅', failed: '❌', unverified: '◻️', 'not-executed': '◻️', timeout: '⏱', 'infra-fail': '⚠️' }
 
-if (cmd === 'compat') {
+if (cmd === 'targets') {
+  const { inspectManifest, inspectProfile } = await import('../lib/targets/profile.js')
+  const { readFileSync, statSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  try {
+    if (positional.length > 2 || (flag('profile') && spec) ||
+        ['profile', 'node', 'platform', 'arch', 'dsh'].some(key => flag(key) && (!value(key) || value(key).startsWith('--'))))
+      throw Error('Use targets <package> or targets --profile <directory> with exact versions')
+    const options = { dsh: value('dsh'), node: value('node'), platform: value('platform'), arch: value('arch') }
+    const dir = spec ?? '.'
+    const report = flag('profile') ? inspectProfile(value('profile'), options)
+      : inspectManifest(JSON.parse(readFileSync(statSync(dir).isDirectory() ? join(dir, 'package.json') : dir, 'utf8')), options)
+    const rows = report.packages ?? [report]
+    if (flag('json')) console.log(JSON.stringify(report, null, 2))
+    else {
+      console.log('静态预检，不代表已安装或可运行。平台参数指 DSH 宿主。')
+      for (const row of rows) {
+        console.log(`${row.name}@${row.version} · ${row.host.platform}/${row.host.arch} · DSH ${row.host.dsh ?? '?'} · ${row.host.gate}` +
+          (report.packages ? ' · ' + (row.selected == null ? '选择状态未知' : row.selected ? '已选中' : '未选中') : ''))
+        for (const t of row.targets) console.log([t.label, t.status, t.reason].join('\t'))
+      }
+      for (const x of report.unresolved ?? []) console.log(x.key, x.reason)
+    }
+    if (rows.some(row => row.reasons.length)) process.exitCode = 2
+    else if (report.unresolved?.length) process.exitCode = 3
+  } catch (e) { console.error('targets:', e.message); process.exitCode = 64 }
+} else if (cmd === 'compat') {
   const { compatibility, profileCompatibility } = await import('../lib/compat.js')
   const { readFileSync, statSync } = await import('node:fs')
   const { join } = await import('node:path')
@@ -102,6 +128,6 @@ if (cmd === 'compat') {
   }
   process.exit({ pass: 0, installed: 0, fail: 1, incompatible: 2 }[r.verdict] ?? 3)
 } else {
-  console.error('usage: dsh-autofit compat [dir|--profile dir] [--dsh v1,v2] [--node x.y.z] [--json]\n       dsh-autofit probe <spec> [--allow-builds a,b] [--exempt] [--no-browser] [--bin <dsh>] [--keep] [--json]\n       dsh-autofit fix <spec> [--allow-builds a,b] [--no-browser] [--bin <dsh>] [--out <dir>] [--json]\n       dsh-autofit host [--bin <dsh>]')
+  console.error('usage: dsh-autofit targets [dir|--profile dir] [--dsh version] [--node version] [--platform linux] [--arch arm64] [--json]\n       dsh-autofit compat [dir|--profile dir] [--dsh v1,v2] [--node x.y.z] [--json]\n       dsh-autofit probe <spec> [--allow-builds a,b] [--exempt] [--no-browser] [--bin <dsh>] [--keep] [--json]\n       dsh-autofit fix <spec> [--allow-builds a,b] [--no-browser] [--bin <dsh>] [--out <dir>] [--json]\n       dsh-autofit host [--bin <dsh>]')
   process.exit(64)
 }

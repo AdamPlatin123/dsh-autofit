@@ -65,6 +65,10 @@ jobs:
           echo "TGZ=$tgz" >> "$GITHUB_ENV"
           npm install -g "$tgz"
       - run: dsh-autofit host
+      - name: Read the actual package with the native DSH market and detail readers
+        if: matrix.dsh == '0.3.0-rc.3'
+        run: node scripts/check-market.mjs "$TGZ"
+      - run: dsh-autofit targets . --dsh 0.4.0-rc.1 --json
       - name: Verify the packed CLI includes the offline compatibility snapshot
         run: dsh-autofit compat . --dsh 0.1.7-rc.1,0.2.1-alpha.4,0.4.0-rc.1 --json
       - name: Verify native rejection and one local repair on the pinned host

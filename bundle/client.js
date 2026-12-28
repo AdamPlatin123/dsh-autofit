@@ -5,7 +5,7 @@
  *  - `plugins.add.actions`: "Install with Autofit…", which opens a spec dialog, calls the Host
  *    `check` endpoint, shows the verdict/profile impact, and offers install only on `pass`.
  *  - `plugins.detail.section`: an "Autofit check" section for an installed bundle, which checks
- *    `name@version` through the same endpoint.
+ *    its actual profile dependency through the same endpoint without guessing an npm origin.
  *
  * The dialog itself lives in `shell.overlay` so closing the add-plugin menu does not unmount it.
  */
@@ -20,7 +20,7 @@ window.__ModuleLoader__.load({
     const LOCALE_NS = 'dshAutofit'
     /** The plugin context, kept for slot components whose props do not carry it. */
     let pluginCtx = null
-    /** `remote.pluginManager`, present only while the host serves it (DSH 0.1.7+); see apply(). */
+    /** DSH 0.4 uses a colon in the injection token. Both generations expose ctx.remote.pluginManager. */
     let pluginManagerRemote = null
 
     // Older remotes reject (spec, options) before dispatch. A package or script
@@ -130,20 +130,26 @@ window.__ModuleLoader__.load({
         tabLabel: 'Autofit',
         tabSearch: '搜索插件（名称、描述、分类）',
         tabSource: '来源',
+        tabAllSources: '全部来源',
+        tabUnavailable: '该来源已停用或移除，请重新选择。',
+        tabIncompatible: '当前 DSH 无兼容版本',
+        tabStale: '请先在「来源」中刷新索引',
+        tabInvalidOffer: '无法核实安装来源',
+        tabTrustHint: '请在「来源」中核对网址，确认信任后再安装。',
         tabRadar: '雷达',
         tabLoading: '正在加载目录…',
         tabEmpty: '没有匹配的插件。',
         tabMore: '加载更多',
         detailOpen: '详情',
         detailClose: '关闭',
-        detailVersion: '最新版本',
+        detailVersion: '所选版本',
         detailEngines: '要求的 DSH 版本',
         detailSpec: '安装标识',
         detailRadar: '雷达判定',
         detailRadarNone: '雷达还没有测过',
         detailRepo: '源码仓库',
         detailHomepage: '主页',
-        detailHow: '点「用 Autofit 安装」后会先在临时环境里试装；不通过就自动修复，修好后再装进当前 profile。进度在右下角的胶囊里，点开可看详情。',
+        detailHow: 'Autofit 会先在临时配置中试装，必要时尝试修复。只有通过复测的版本才能安装。试装会在本机执行插件代码。',
         tabInstall: '用 Autofit 安装',
         tabOf: '共 {total} 个',
         hintTrialOnly: 'Git 来源只能试装',
@@ -162,7 +168,7 @@ window.__ModuleLoader__.load({
         dialogTitle: '使用 Autofit 安装',
         dialogSubtitle: '在临时 profile 中真实安装并加载插件；当前 profile 不会被改动。通常需要 30–60 秒。',
         specLabel: '插件 spec',
-        specPlaceholder: 'npm 名[@版本]、git 地址、tarball 或本地路径',
+        specPlaceholder: 'npm 名[@版本]、git、压缩包、路径或 autofit: 请求',
         check: '开始检查',
         recheck: '重新检查',
         checking: '正在试装…',
@@ -236,7 +242,11 @@ window.__ModuleLoader__.load({
         errorUnexpected: '发生未预期的错误。',
         specChanged: 'spec 已修改，请重新检查后再安装。',
         bundleSectionTitle: 'Autofit 检查',
-        bundleSectionDescription: '对这个已安装组合包重新做一次 L1/L2 试装；检查使用临时 profile，不改动当前 profile。',
+        bundleSectionDescription: '先读取当前配置中的包和宿主加载状态，不重新下载。可复现来源还可单独试装。',
+        installedTrial: '在临时 Web 环境复测（会执行插件代码）',
+        liveHint: '当前宿主 · {profile} · {state} · 活动条目 {count} · 版本声明 {gate}。客户端和业务功能需另行验证。',
+        liveActive: '宿主已加载', liveFailed: '加载失败', liveMissing: '包缺失', liveDisabled: '未启用', livePartial: '部分条目未加载', liveUnknown: '无法确认加载状态',
+        bundleUnknownOrigin: '无法核实这个包的安装来源或版本。请在 Autofit 中手动指定原始安装地址。',
         bundleCheck: 'Autofit 检查',
         bundleChecking: '正在检查…',
         bundleSpec: '检查对象',
@@ -265,6 +275,7 @@ window.__ModuleLoader__.load({
         sourcesKindHostMarket: 'DSH 市场',
         sourcesKindUserIndex: '自行添加',
         sourcesMarkTrusted: '标为信任',
+        sourcesRefresh: '刷新此索引',
         sourcesMarkBrowse: '改回仅浏览',
         sourcesTrustConfirm: '标为信任后，就能直接从「{name}」试装并安装插件，插件代码会在你的电脑上运行。只信任你了解的市场。',
         sourcesRemove: '移除',
@@ -272,7 +283,11 @@ window.__ModuleLoader__.load({
         sourcesConfirm: '确认',
         sourcesCancel: '取消',
         presetsTitle: '推荐市场',
-        presetsHint: '社区维护的插件市场。添加后为「仅浏览」，需要安装时再标为信任。条目数为 {at} 实测。',
+        presetsHint: '前十按预设市场的 GitHub 星数排列（{at}）。星数仅表示热度。添加后仅浏览，安装前请核对并信任来源。',
+        starsRefresh: '刷新星数',
+        starsHint: '仅请求 GitHub 公开仓库信息，成功后缓存 24 小时。',
+        starsFailed: '部分仓库暂时不可用，已保留上次完整排名。',
+        intentHelp: '市场请求将按来源和精确版本匹配。请先在「来源」添加并信任目标市场，刷新目录后再安装。',
         presetsEntries: '{n} 个条目',
         presetsLicense: '许可证：{v}',
         presetsLicenseUnknown: '许可证不明',
@@ -348,20 +363,26 @@ window.__ModuleLoader__.load({
         tabLabel: 'Autofit',
         tabSearch: 'Search plugins (name, description, category)',
         tabSource: 'Source',
+        tabAllSources: 'All sources',
+        tabUnavailable: 'Source disabled or removed. Select another source.',
+        tabIncompatible: 'No version for this DSH',
+        tabStale: 'Refresh this index in Sources',
+        tabInvalidOffer: 'Unconfirmed source',
+        tabTrustHint: 'Check the URL in Sources and mark this source trusted before installing.',
         tabRadar: 'Radar',
         tabLoading: 'Loading catalog…',
         tabEmpty: 'No matching plugins.',
         tabMore: 'Load more',
         detailOpen: 'Details',
         detailClose: 'Close',
-        detailVersion: 'Latest version',
+        detailVersion: 'Selected version',
         detailEngines: 'Requires DSH',
         detailSpec: 'Install spec',
         detailRadar: 'Radar verdict',
         detailRadarNone: 'Not measured by the radar yet',
         detailRepo: 'Source',
         detailHomepage: 'Homepage',
-        detailHow: '"Install with autofix" first trial-installs it in a throwaway profile; if that fails it is repaired automatically, and the passing build is installed into this profile. Progress lives in the pill in the bottom-right corner — click it for details.',
+        detailHow: 'Autofit runs a trial in a temporary profile and attempts repairs when possible. Only a verified build can be installed. Trials run plugin code on this device.',
         tabInstall: 'Install with autofix',
         tabOf: '{total} plugins',
         hintTrialOnly: 'Git source: trial only',
@@ -380,7 +401,7 @@ window.__ModuleLoader__.load({
         dialogTitle: 'Install with Autofit',
         dialogSubtitle: 'Really installs and loads the plugin in a throwaway profile; your current profile is untouched. Usually 30–60 seconds.',
         specLabel: 'Plugin spec',
-        specPlaceholder: 'npm name[@version], Git URL, tarball, or local path',
+        specPlaceholder: 'npm name[@version], Git URL, tarball, path or autofit: request',
         check: 'Run check',
         recheck: 'Check again',
         checking: 'Trial-installing…',
@@ -454,7 +475,11 @@ window.__ModuleLoader__.load({
         errorUnexpected: 'An unexpected error occurred.',
         specChanged: 'The spec changed. Run the check again before installing.',
         bundleSectionTitle: 'Autofit check',
-        bundleSectionDescription: 'Run another L1/L2 trial for this installed bundle in a throwaway profile; the current profile is not touched.',
+        bundleSectionDescription: 'Check this profile and Host without downloading or reinstalling. Reproducible sources offer a separate trial.',
+        installedTrial: 'Retest in a temporary Web profile (executes plugin code)',
+        liveHint: 'Current Host · {profile} · {state} · active rows {count} · version declarations {gate}. Client and features still need verification.',
+        liveActive: 'Host loaded', liveFailed: 'Load failed', liveMissing: 'Missing', liveDisabled: 'Disabled', livePartial: 'Not fully loaded', liveUnknown: 'Unconfirmed',
+        bundleUnknownOrigin: 'Cannot verify the installed source or version. Specify the original install target manually in Autofit.',
         bundleCheck: 'Autofit check',
         bundleChecking: 'Checking…',
         bundleSpec: 'Subject',
@@ -483,6 +508,7 @@ window.__ModuleLoader__.load({
         sourcesKindHostMarket: 'DSH market',
         sourcesKindUserIndex: 'Added by you',
         sourcesMarkTrusted: 'Mark trusted',
+        sourcesRefresh: 'Refresh this index',
         sourcesMarkBrowse: 'Back to browse only',
         sourcesTrustConfirm: 'Once trusted, plugins from "{name}" can be trial-installed and installed directly, and their code runs on your computer. Only trust markets you know.',
         sourcesRemove: 'Remove',
@@ -490,7 +516,11 @@ window.__ModuleLoader__.load({
         sourcesConfirm: 'Confirm',
         sourcesCancel: 'Cancel',
         presetsTitle: 'Recommended markets',
-        presetsHint: 'Community-run plugin markets. They are added as browse only; mark one trusted when you want to install from it. Entry counts were measured on {at}.',
+        presetsHint: 'Top 10 by GitHub stars among presets ({at}). Popularity does not imply trust. New sources are browse-only until you trust them.',
+        starsRefresh: 'Refresh stars',
+        starsHint: 'Fetch public GitHub repo metadata only. A successful refresh is cached for 24 hours.',
+        starsFailed: 'Some repositories are unavailable. Showing the last complete ranking.',
+        intentHelp: 'Market requests must match an exact offer. Add and trust its market in Sources, then refresh the catalog before installing.',
         presetsEntries: '{n} entries',
         presetsLicense: 'License: {v}',
         presetsLicenseUnknown: 'License unknown',
@@ -535,6 +565,8 @@ window.__ModuleLoader__.load({
 .dsh-autofit-tab{display:flex;flex-direction:column;gap:12px;padding:4px 0 24px}
 .dsh-autofit-tab-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12px;color:var(--dsw-alias-label-secondary)}
 .dsh-autofit-tab-head input{flex:1;min-width:240px}
+.dsh-autofit-tab-head select{width:auto;max-width:min(260px,100%);cursor:pointer}
+.dsh-autofit-src-url{overflow-wrap:anywhere;font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--dsw-alias-label-secondary)}
 .dsh-autofit-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px}
 .dsh-autofit-card{display:flex;flex-direction:column;gap:6px;padding:12px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-1)}
 .dsh-autofit-card-title{font-weight:600;font-size:13.5px;line-height:1.35;word-break:break-word}
@@ -1204,6 +1236,7 @@ window.__ModuleLoader__.load({
       const high = Boolean(result && result.L1 && result.L1.describe && result.L1.describe.profileImpact && result.L1.describe.profileImpact.level === 'high')
       const pass = Boolean(result && result.verdict === 'pass')
       const checkedSpec = result && typeof result.requestedSpec === 'string' ? result.requestedSpec : result && typeof result.spec === 'string' ? result.spec : ''
+      const isIntent = spec.trim().startsWith('autofit:')
       const specChanged = Boolean(checkedSpec && checkedSpec !== spec.trim())
       const installDone = Boolean(installState && installState.status === 'done' && savedApplication(installState.value.application))
 
@@ -1254,12 +1287,13 @@ window.__ModuleLoader__.load({
                 onKeyDown: (event) => {
                   if (event.key === 'Enter' && !event.nativeEvent?.isComposing && !busy && spec.trim()) {
                     event.preventDefault()
-                    void startAutofitJob(spec.trim(), null, { from: rectOf(event.currentTarget) })
+                    void startAutofitJob(isIntent ? spec : spec.trim(), null, { from: rectOf(event.currentTarget) })
                     onClose()
                   }
                 },
               }),
             ),
+            isIntent ? h('p', { className: 'dsh-autofit-section-desc' }, t('intentHelp')) : null,
             phase === 'checking'
               ? h(
                   'div',
@@ -1278,12 +1312,12 @@ window.__ModuleLoader__.load({
               { className: 'dsh-autofit-actions' },
               h(
                 'button',
-                { type: 'button', className: 'dsh-autofit-btn dsh-autofit-btn-primary', disabled: busy || !spec.trim(), onClick: (event) => { void startAutofitJob(spec.trim(), null, { from: rectOf(event.currentTarget) }); onClose() } },
+                { type: 'button', className: 'dsh-autofit-btn dsh-autofit-btn-primary', disabled: busy || !spec.trim(), onClick: (event) => { void startAutofitJob(isIntent ? spec : spec.trim(), null, { from: rectOf(event.currentTarget) }); onClose() } },
                 t('installWithAutofix'),
               ),
               h(
                 'button',
-                { type: 'button', className: 'dsh-autofit-btn', disabled: busy || !spec.trim(), onClick: () => void runCheck() },
+                { type: 'button', className: 'dsh-autofit-btn', disabled: busy || isIntent || !spec.trim(), onClick: () => void runCheck() },
                 busy ? t('checking') : result ? t('recheck') : t('checkOnly'),
               ),
             ),
@@ -1352,49 +1386,34 @@ window.__ModuleLoader__.load({
       const installed = Boolean(subject && subject.kind === 'bundle' && subject.pkg && subject.pkg.installed)
       const pkg = installed ? subject.pkg : null
       const spec = pkg ? (pkg.version ? `${pkg.name}@${pkg.version}` : pkg.name) : ''
-      const [phase, setPhase] = useState('idle')
-      const [result, setResult] = useState(null)
-      const [error, setError] = useState(null)
-      const alive = useRef(true)
+      const canCheck = !!(pkg && pkg.name && pkg.version && pkg.availability !== 'missing')
+      const [record, setRecord] = useState(null)
+      const { phase, result, error } = canCheck && record && record.spec === spec ? record : {}
       const runId = useRef(0)
 
       useEffect(() => {
-        alive.current = true
-        return () => {
-          alive.current = false
-        }
-      }, [])
+        setRecord(null)
+        return () => { runId.current += 1 }
+      }, [spec, canCheck])
 
-      useEffect(() => {
-        runId.current += 1
-        setPhase('idle')
-        setResult(null)
-        setError(null)
-      }, [spec])
-
-      const run = useCallback(async () => {
-        if (!installed || !spec) return
+      const run = useCallback(async (trial = false) => {
+        if (!canCheck || !spec) return
         const token = ++runId.current
-        setPhase('checking')
-        setResult(null)
-        setError(null)
-        try {
-          const response = await callCheck(spec)
-          if (!alive.current || token !== runId.current) return
-          if (!response.ok) {
-            const code = response.error && response.error.code
-            setError(code === 'autofit/busy' ? t('errorBusy') : (response.error && response.error.message) || t('errorRpc'))
-            setPhase('error')
-            return
-          }
-          setResult(response.value)
-          setPhase('result')
-        } catch (caught) {
-          if (!alive.current || token !== runId.current) return
-          setError(caught && caught.message ? String(caught.message) : t('errorRpc'))
-          setPhase('error')
+        setRecord({ spec, phase: 'checking' })
+        // A detail subject has no origin. Even a precise name@version could be a
+        // different package on npm. A legacy Host rejecting this request is safe.
+        const response = await postJson(CHECK_PATH, { installed: { name: pkg.name, version: pkg.version }, ...(trial && { trial: true }) })
+        if (token !== runId.current) return
+        if (!response.ok || !response.value) {
+          const code = response.error && response.error.code
+          const error = code === 'autofit/busy' ? t('errorBusy')
+            : code === 'autofit/unknown-origin' || code === 'autofit/invalid-spec' ? t('bundleUnknownOrigin')
+              : (response.error && response.error.message) || t('errorRpc')
+          setRecord({ spec, phase: 'error', error })
+          return
         }
-      }, [ctx, installed, spec, t])
+        setRecord({ spec, phase: 'result', result: response.value })
+      }, [canCheck, spec, pkg, t])
 
       if (!installed) return null
 
@@ -1403,7 +1422,7 @@ window.__ModuleLoader__.load({
         { className: 'dsh-autofit-section' },
         h(StyleTag),
         h('h3', { className: 'dsh-autofit-section-title' }, t('bundleSectionTitle')),
-        h('p', { className: 'dsh-autofit-section-desc' }, t('bundleSectionDescription')),
+        h('p', { className: 'dsh-autofit-section-desc' }, t(canCheck ? 'bundleSectionDescription' : 'bundleUnknownOrigin')),
         h(
           'div',
           { className: 'dsh-autofit-check-row' },
@@ -1411,7 +1430,7 @@ window.__ModuleLoader__.load({
           h('code', { className: 'dsh-autofit-value-mono' }, spec),
           h(
             'button',
-            { type: 'button', className: 'dsh-autofit-btn', disabled: phase === 'checking', onClick: () => void run() },
+            { type: 'button', className: 'dsh-autofit-btn', disabled: !canCheck || phase === 'checking', onClick: () => void run() },
             phase === 'checking' ? t('bundleChecking') : t('bundleCheck'),
           ),
         ),
@@ -1424,7 +1443,16 @@ window.__ModuleLoader__.load({
             )
           : null,
         error ? h(ErrorBox, { t, message: error }) : null,
-        result ? h(CheckSummary, { t, result }) : null,
+        result && result.current
+          ? h('div', { className: 'dsh-autofit-box' },
+              h('div', null, fmt(t, 'liveHint', {
+                state: t(({active: 'liveActive', failed: 'liveFailed', missing: 'liveMissing', disabled: 'liveDisabled', partial: 'livePartial'})[result.current.state] || 'liveUnknown'),
+                profile: [result.current.profile, result.current.dsh].filter(Boolean).join(' ') || '—',
+                count: result.current.total ? result.current.active + '/' + result.current.total : '—', gate: result.current.gate || '—',
+              })),
+              result.codes && result.codes.length ? h('code', null, result.codes.join(' · ')) : null,
+              result.canTrial ? h('button', { type: 'button', className: 'dsh-autofit-btn', onClick: () => void run(true) }, t('installedTrial')) : null)
+          : result ? h(CheckSummary, { t, result }) : null,
         !result && pkg ? h(BackgroundResult, { t, name: pkg.name, version: pkg.version }) : null,
       )
     }
@@ -1446,11 +1474,40 @@ window.__ModuleLoader__.load({
       return h('span', { className: `dsh-autofit-badge dsh-autofit-badge-${tone}` }, t(key))
     }
 
-    /** Where a catalog item comes from (its first source) and whether it can be repaired; nothing for a 0.4.0 Host. */
-    function sourceChips(t, it, titles) {
+    // The first source is not necessarily the one that supplies the install target.
+    // A source filter on an older Host can match an item but still return the wrong offer.
+    function catalogBlock(item, sourceId, source) {
+      if (item.compatible === false) return 'tabIncompatible'
+      if (item.stale === true || (source && ['stale', 'failed'].includes(source.state))) return 'tabStale'
+      if (!item.spec || (sourceId && item.chosenSource !== sourceId)) return 'tabInvalidOffer'
+      if (item.trust === 'browse' || item.trust === 'host') return 'sourcesTrustBrowse'
+      if (item.key != null || item.chosenSource != null || item.sources || item.install || item.trust != null) {
+        if (!item.key || !item.chosenSource || !item.install ||
+            !source || source.id !== item.chosenSource || source.trust !== item.trust ||
+            !Array.isArray(item.sources) || !item.sources.includes(item.chosenSource) ||
+            !['trusted', 'builtin'].includes(item.trust)) return 'tabInvalidOffer'
+      }
+      return null
+    }
+
+    function catalogInstall(t, item, sourceId, source, close) {
+      const block = catalogBlock(item, sourceId, source)
+      return h('button', {
+        type: 'button', className: 'dsh-autofit-btn dsh-autofit-btn-primary', disabled: !!block,
+        title: block === 'sourcesTrustBrowse' ? t('tabTrustHint') : undefined,
+        onClick: (event) => {
+          if (block) return
+          const from = rectOf(event.currentTarget)
+          if (close) close()
+          void startAutofitJob(item.spec, null, { from, key: item.key, sourceId: item.chosenSource })
+        },
+      }, t(block || 'tabInstall'))
+    }
+
+    function sourceChips(t, it, sources) {
       const out = []
-      const first = Array.isArray(it.sources) ? it.sources[0] : null
-      if (first) out.push(h('span', { key: 'src', className: 'dsh-autofit-chip', title: it.sources.join(', ') }, pickText(titles && titles[first]) || first))
+      const chosen = sources && sources.get(it.chosenSource)
+      if (it.chosenSource) out.push(h('span', { key: 'src', className: 'dsh-autofit-chip', title: chosen && chosen.url || it.chosenSource }, chosen ? sourceName(chosen) : it.chosenSource))
       const kind = it.install && it.install.kind
       if (kind && kind !== 'npm') out.push(h('span', { key: 'kind', className: 'dsh-autofit-chip' }, t(kind === 'tarball' ? 'hintTarballTrialOnly' : 'hintTrialOnly')))
       if (it.install && it.install.pinned === false) out.push(h('span', { key: 'pin', className: 'dsh-autofit-chip' }, t('hintUnpinned')))
@@ -1467,70 +1524,116 @@ window.__ModuleLoader__.load({
       const [error, setError] = useState(null)
       const [detail, setDetail] = useState(null)
       const [sourcesOpen, setSourcesOpen] = useState(false)
+      const [sourceId, setSourceId] = useState('')
       const seq = useRef(0)
       const qRef = useRef(q)
       qRef.current = q
 
       const load = useCallback(async (query, offset) => {
         const token = ++seq.current
+        if (!offset) setDetail(null)
         setLoading(true)
         setError(null)
-        const r = await callJson(CATALOG_PATH, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ q: query, offset, limit: 30, itemKeys: true }) })
+        const r = await postJson(CATALOG_PATH, { q: query, offset, limit: 30, itemKeys: true, sources: sourceId ? [sourceId] : undefined })
         if (token !== seq.current) return
         setLoading(false)
-        if (!r.ok) { setError((r.error && r.error.message) || t('errorRpc')); return }
+        if (!r.ok || !r.value || !Array.isArray(r.value.items)) {
+          if (!offset) { setItems([]); setTotal(0) }
+          setError((r.error && r.error.message) || t('errorRpc'))
+          return
+        }
+        const sources = new Map()
+        for (const s of r.value.sourceStatus || []) if (s && s.id && s.enabled !== false && s.kind !== 'radar-overlay') sources.set(s.id, s)
+        setMeta({ radarAt: r.value.radarAt, sources })
+        if (sourceId && !sources.has(sourceId)) {
+          setItems([])
+          setTotal(0)
+          setError(t('tabUnavailable'))
+          return
+        }
         setTotal(r.value.total)
-        const titles = {}
-        for (const s of r.value.sourceStatus || []) if (s && s.id) titles[s.id] = s.title
-        setMeta({ source: r.value.source, radarAt: r.value.radarAt, titles })
         setItems((prev) => (offset ? prev.concat(r.value.items) : r.value.items))
-      }, [t])
+      }, [t, sourceId])
 
       useEffect(() => {
         const timer = setTimeout(() => void load(q, 0), q ? 300 : 0)
-        return () => clearTimeout(timer)
+        return () => { clearTimeout(timer); seq.current++ }
       }, [q, load])
 
       // A source change reloads the catalog from the top with the current query.
       // returns the load promise so the sources panel can refresh its states once the catalog has settled
       const reloadCatalog = useCallback(() => load(qRef.current, 0), [load])
       const closeSources = useCallback(() => setSourcesOpen(false), [])
+      useEffect(() => {
+        // Discover owns its own page. Older DSH versions may not declare this event.
+        try {
+          const remote = pluginCtx && pluginCtx.remote
+          if (!remote || typeof remote.$on !== 'function') return
+          const off = remote.$on('plugin-market/changed', () => {
+            setItems([])
+            setTotal(0)
+            void reloadCatalog()
+          })
+          if (typeof off === 'function') return off
+        } catch { /* manual source management remains available */ }
+      }, [reloadCatalog])
+      const chooseSource = (event) => {
+        seq.current++
+        setItems([])
+        setTotal(0)
+        setError(null)
+        setDetail(null)
+        setSourceId(event.target.value)
+      }
+      const sources = meta && meta.sources
 
       return h('div', { className: 'dsh-autofit-tab' }, h(StyleTag),
         dialog.open && overlayHosts === 0 ? h(AutofitDialog, { t, ctx, initialSpec: dialog.initialSpec, onClose: closeAutofitDialog }) : null,
         h(AutofitDock, { t, inline: true }),  // shows only when no overlay dock owns the page
         h('div', { className: 'dsh-autofit-tab-head' },
+          sources && (sources.size || sourceId) ? h('select', { className: 'dsh-autofit-input', 'aria-label': t('tabSource'), value: sourceId, onChange: chooseSource },
+            h('option', { value: '' }, t('tabAllSources')),
+            sourceId && !sources.has(sourceId) ? h('option', { value: sourceId, disabled: true }, t('tabUnavailable')) : null,
+            [...sources.values()].map((s) => h('option', { key: s.id, value: s.id, title: s.url || s.id },
+              (s.kind === 'host-market' ? t('sourcesKindHostMarket') + ' · ' : '') + sourceName(s)))) : null,
           h('input', { className: 'dsh-autofit-input', type: 'search', value: q, placeholder: t('tabSearch'), onChange: (e) => setQ(e.target.value) }),
           h('span', null, fmt(t, 'tabOf', { total })),
-          meta ? h('span', null, `${t('tabSource')}: ${String(meta.source || '').replace(/^https?:\/\//, '').split('/')[0]}${meta.radarAt ? ` · ${t('tabRadar')} ${String(meta.radarAt).slice(0, 10)}` : ''}`) : null,
+          meta && meta.radarAt ? h('a', { href: 'https://github.com/AdamPlatin123/dsh-plugin-radar', target: '_blank', rel: 'noreferrer noopener' }, `${t('tabRadar')} ${String(meta.radarAt).slice(0, 10)}`) : null,
           h('button', { type: 'button', className: 'dsh-autofit-btn', onClick: () => setSourcesOpen(true) }, t('sourcesOpen'))),
         error ? h(ErrorBox, { t, message: error }) : null,
-        detail ? h(CatalogDetail, { t, item: detail, onClose: () => setDetail(null) }) : null,
+        detail ? h(CatalogDetail, { t, item: detail, sourceId, source: sources && sources.get(detail.chosenSource), onClose: () => setDetail(null) }) : null,
         sourcesOpen ? h(SourcesPanel, { t, onClose: closeSources, onChanged: reloadCatalog }) : null,
         h('div', { className: 'dsh-autofit-cards' }, items.map((it) => h('div', { key: it.key ?? it.name, className: 'dsh-autofit-card' },
           h('button', { type: 'button', className: 'dsh-autofit-card-open', title: t('detailOpen'), onClick: () => setDetail(it) },
             h('span', { className: 'dsh-autofit-card-title' }, pickText(it.title) || it.name)),
           h('div', { className: 'dsh-autofit-card-meta' }, h('code', null, it.spec), it.category ? h('span', { className: 'dsh-autofit-chip' }, it.category) : null,
-            it.stars != null ? h('span', null, `★ ${it.stars}`) : null, radarChip(t, it.radar), ...sourceChips(t, it, meta && meta.titles)),
+            it.stars != null ? h('span', null, `★ ${it.stars}`) : null, radarChip(t, it.radar), ...sourceChips(t, it, sources)),
           h('div', { className: 'dsh-autofit-card-desc' }, pickText(it.description)),
           h('div', { className: 'dsh-autofit-card-foot' },
             h('button', { type: 'button', className: 'dsh-autofit-btn', onClick: () => setDetail(it) }, t('detailOpen')),
-            h('button', { type: 'button', className: 'dsh-autofit-btn dsh-autofit-btn-primary', onClick: (event) => void startAutofitJob(it.spec, null, { from: rectOf(event.currentTarget), key: it.key, sourceId: it.chosenSource }) }, t('tabInstall')))))),
+            catalogInstall(t, it, sourceId, sources && sources.get(it.chosenSource)))))),
         loading ? h('div', { className: 'dsh-autofit-progress' }, h('span', { className: 'dsh-autofit-spinner', 'aria-hidden': 'true' }), h('div', { className: 'dsh-autofit-progress-text' }, t('tabLoading'))) : null,
         !loading && !error && !items.length ? h('div', { className: 'dsh-autofit-section-desc' }, t('tabEmpty')) : null,
         !loading && items.length < total ? h('div', { className: 'dsh-autofit-actions' }, h('button', { type: 'button', className: 'dsh-autofit-btn', onClick: () => void load(q, items.length) }, t('tabMore'))) : null)
     }
 
     /** Catalog item detail: everything the index and the radar know, plus our own check if it is installed here. */
-    function CatalogDetail({ t, item, onClose }) {
+    function CatalogDetail({ t, item, sourceId, source, onClose }) {
       useEffect(() => {
         const onKey = (e) => { if (e.key === 'Escape') onClose() }
         window.addEventListener('keydown', onKey)
         return () => window.removeEventListener('keydown', onKey)
       }, [onClose])
-      const link = (href, label) => (href ? h('a', { href: String(href).replace(/^git\+/, '').replace(/\.git$/, ''), target: '_blank', rel: 'noreferrer noopener' }, label) : null)
+      const link = (href, label) => {
+        if (!href) return null
+        try {
+          const url = new URL(String(href).replace(/^git\+/, '').replace(/\.git$/, ''))
+          if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null
+          return h('a', { href: url.href, target: '_blank', rel: 'noreferrer noopener' }, label)
+        } catch { return null }
+      }
       const row = (k, v) => (v == null || v === '' ? null : h('div', { className: 'dsh-autofit-detail-row' }, h('span', null, k), h('span', null, v)))
-      const install = (event) => { const from = rectOf(event.currentTarget); onClose(); void startAutofitJob(item.spec, null, { from, key: item.key, sourceId: item.chosenSource }) }
+      const block = catalogBlock(item, sourceId, source)
       return h('div', { className: 'dsh-autofit-detail-backdrop', onMouseDown: (e) => { if (e.target === e.currentTarget) onClose() } },
         h('aside', { className: 'dsh-autofit-detail', role: 'dialog', 'aria-modal': 'true', 'aria-label': pickText(item.title) || item.name },
           h('div', { className: 'dsh-autofit-detail-head' },
@@ -1542,6 +1645,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dsh-autofit-card-meta' }, radarChip(t, item.radar), item.category ? h('span', { className: 'dsh-autofit-chip' }, item.category) : null, item.stars != null ? h('span', null, `★ ${item.stars}`) : null),
             pickText(item.description) ? h('p', { className: 'dsh-autofit-detail-desc' }, pickText(item.description)) : null,
             h('div', { className: 'dsh-autofit-detail-rows' },
+              row(t('tabSource'), source ? (source.url || sourceName(source)) : item.chosenSource),
               row(t('detailVersion'), item.version),
               row(t('detailEngines'), item.engines),
               row(t('detailSpec'), h('code', null, item.spec)),
@@ -1549,15 +1653,15 @@ window.__ModuleLoader__.load({
               row(t('detailRepo'), link(item.repository, String(item.repository || '').replace(/^git\+/, '').replace(/^https?:\/\//, '').replace(/\.git$/, ''))),
               row(t('detailHomepage'), link(item.homepage, String(item.homepage || '').replace(/^https?:\/\//, '')))),
             h(BackgroundResult, { t, name: item.name, version: item.version }),
-            h('p', { className: 'dsh-autofit-section-desc' }, t('detailHow'))),
+            h('p', { className: 'dsh-autofit-section-desc' }, t(block === 'sourcesTrustBrowse' ? 'tabTrustHint' : block || 'detailHow'))),
           h('div', { className: 'dsh-autofit-detail-foot' },
             h('button', { type: 'button', className: 'dsh-autofit-btn', onClick: onClose }, t('detailClose')),
-            h('button', { type: 'button', className: 'dsh-autofit-btn dsh-autofit-btn-primary', autoFocus: true, onClick: install }, t('tabInstall')))))
+            catalogInstall(t, item, sourceId, source, onClose))))
     }
 
     /* ------------------------------------------------------------------ sources panel */
 
-    const SOURCES = { list: '/api/autofit/sources/list', presets: '/api/autofit/sources/presets', set: '/api/autofit/sources/set' }
+    const SOURCES = { list: '/api/autofit/sources/list', presets: '/api/autofit/sources/presets', set: '/api/autofit/sources/set', refresh: '/api/autofit/sources/refresh' }
     const SOURCE_STATE = { ok: ['sourcesStateOk', 'success'], stale: ['sourcesStateStale', 'warn'], failed: ['sourcesStateFailed', 'error'], disabled: ['sourcesStateDisabled', 'neutral'], pending: ['sourcesStatePending', 'neutral'] }
     const SOURCE_KIND = { 'builtin-index': 'sourcesKindBuiltinIndex', 'radar-overlay': 'sourcesKindRadarOverlay', 'radar-repos': 'sourcesKindRadarRepos', 'npm-search': 'sourcesKindNpmSearch', 'host-market': 'sourcesKindHostMarket', 'user-index': 'sourcesKindUserIndex' }
     const SOURCE_TRUST = { builtin: 'sourcesTrustBuiltin', host: 'sourcesTrustHost', browse: 'sourcesTrustBrowse', trusted: 'sourcesTrustTrusted' }
@@ -1571,16 +1675,27 @@ window.__ModuleLoader__.load({
     function SourcesPanel({ t, onClose, onChanged }) {
       const [sources, setSources] = useState(null)
       const [presets, setPresets] = useState(null)
+      const [starsAt, setStarsAt] = useState(null)
       const [error, setError] = useState(null)
       const [busy, setBusy] = useState(false)
       const [confirm, setConfirm] = useState(null) // { id, action: 'trust' | 'remove' }
       const alive = useRef(true)
-      useEffect(() => () => { alive.current = false }, [])
-
-      const loadPresets = useCallback(async () => {
-        const r = await postJson(SOURCES.presets, {})
-        if (alive.current && r.ok) setPresets(Array.isArray(r.value && r.value.presets) ? r.value.presets : [])
+      useEffect(() => {
+        alive.current = true
+        return () => { alive.current = false }
       }, [])
+
+      const loadPresets = useCallback(async (refreshStars = false) => {
+        if (refreshStars) { setBusy(true); setError(null) }
+        const r = await postJson(SOURCES.presets, { refreshStars })
+        if (!alive.current) return
+        if (refreshStars) setBusy(false)
+        if (r.ok && r.value) {
+          setPresets(Array.isArray(r.value.presets) ? r.value.presets : [])
+          setStarsAt(r.value.starsAsOf)
+          if (r.value.failed) setError(t('starsFailed'))
+        } else if (refreshStars) setError(t('starsFailed'))
+      }, [t])
 
       const loadSources = useCallback(async ({ quiet } = {}) => {
         const r = await postJson(SOURCES.list, {})
@@ -1608,11 +1723,12 @@ window.__ModuleLoader__.load({
         return () => window.removeEventListener('keydown', onKey)
       }, [busy, onClose])
 
-      const change = useCallback(async (body, { presetsToo } = {}) => {
+      const change = useCallback(async (body, { presetsToo, refresh } = {}) => {
+        if (refresh && (typeof body.id !== 'string' || !body.id)) return
         setBusy(true)
         setError(null)
         setConfirm(null)
-        const r = await postJson(SOURCES.set, body)
+        const r = await postJson(refresh ? SOURCES.refresh : SOURCES.set, body)
         if (!alive.current) return
         setBusy(false)
         if (!r.ok) { setError((r.error && r.error.message) || t('errorRpc')); return }
@@ -1628,6 +1744,7 @@ window.__ModuleLoader__.load({
         const trust = confirm.action === 'trust'
         return h('div', { className: 'dsh-autofit-box dsh-autofit-box-warn' },
           fmt(t, trust ? 'sourcesTrustConfirm' : 'sourcesRemoveConfirm', { name: sourceName(s) }),
+          trust && s.url ? h('div', { className: 'dsh-autofit-src-url' }, s.url) : null,
           h('div', { className: 'dsh-autofit-actions', style: { marginTop: 8 } },
             h('button', { type: 'button', className: 'dsh-autofit-btn dsh-autofit-btn-primary', disabled: busy,
               onClick: () => void change(trust ? { id: s.id, trust: 'trusted' } : { remove: s.id }, { presetsToo: !trust }) }, t('sourcesConfirm')),
@@ -1637,20 +1754,23 @@ window.__ModuleLoader__.load({
       const sourceRow = (s) => {
         const [stateKey, tone] = SOURCE_STATE[s.state] || [null, 'neutral']
         const settable = s.trust === 'browse' || s.trust === 'trusted'
+        const refreshable = s.enabled && (s.kind === 'user-index' || s.kind === 'host-market' || s.state === 'failed' || s.state === 'stale')
         return h('div', { key: s.id, className: `dsh-autofit-src${s.enabled ? '' : ' is-off'}` },
           h('div', { className: 'dsh-autofit-src-head' },
             h('span', { className: 'dsh-autofit-src-name', title: s.url || s.id }, sourceName(s)),
             h('label', { className: 'dsh-autofit-checkbox' },
               h('input', { type: 'checkbox', checked: !!s.enabled, disabled: busy, onChange: (e) => void change({ id: s.id, enabled: e.target.checked }) }),
               h('span', null, t('sourcesEnabled')))),
+          s.url && s.kind === 'host-market' ? h('div', { className: 'dsh-autofit-src-url' }, s.url) : null,
           h('div', { className: 'dsh-autofit-src-meta' },
             h('span', { className: `dsh-autofit-badge dsh-autofit-badge-${tone}` }, stateKey ? t(stateKey) : String(s.state || '—')),
             h('span', { className: 'dsh-autofit-chip' }, SOURCE_KIND[s.kind] ? t(SOURCE_KIND[s.kind]) : String(s.kind || '—')),
             h('span', { className: `dsh-autofit-badge dsh-autofit-badge-${s.trust === 'browse' ? 'warn' : 'neutral'}` }, SOURCE_TRUST[s.trust] ? t(SOURCE_TRUST[s.trust]) : String(s.trust || '—')),
             Number.isFinite(s.count) ? h('span', null, fmt(t, 'sourcesCount', { n: num(s.count) })) : null),
           s.error && (s.state === 'failed' || s.state === 'stale') ? h('div', { className: 'dsh-autofit-src-err' }, s.error.message || s.error.code) : null,
-          settable || s.kind === 'user-index'
+          settable || refreshable || s.kind === 'user-index'
             ? h('div', { className: 'dsh-autofit-actions' },
+                refreshable ? h('button', { type: 'button', className: 'dsh-autofit-btn', disabled: busy, onClick: () => void change({ id: s.id }, { refresh: true }) }, t('sourcesRefresh')) : null,
                 s.trust === 'browse' ? h('button', { type: 'button', className: 'dsh-autofit-btn', disabled: busy, onClick: () => setConfirm({ id: s.id, action: 'trust' }) }, t('sourcesMarkTrusted')) : null,
                 s.trust === 'trusted' ? h('button', { type: 'button', className: 'dsh-autofit-btn', disabled: busy, onClick: () => void change({ id: s.id, trust: 'browse' }) }, t('sourcesMarkBrowse')) : null,
                 s.kind === 'user-index' ? h('button', { type: 'button', className: 'dsh-autofit-btn', disabled: busy, onClick: () => setConfirm({ id: s.id, action: 'remove' }) }, t('sourcesRemove')) : null)
@@ -1660,19 +1780,19 @@ window.__ModuleLoader__.load({
 
       const presetRow = (p) => h('div', { key: p.id, className: 'dsh-autofit-src' },
         h('div', { className: 'dsh-autofit-src-head' },
+          p.rank ? h('span', { className: 'dsh-autofit-chip' }, '#' + p.rank + ' · ★ ' + num(p.stars)) : null,
           h('span', { className: 'dsh-autofit-src-name' }, pickText(p.title) || p.id),
           p.alreadyAdded
             ? h('span', { className: 'dsh-autofit-badge dsh-autofit-badge-success' }, t('presetsAdded'))
             : h('button', { type: 'button', className: 'dsh-autofit-btn', disabled: busy, onClick: () => void change({ add: { presetId: p.id } }, { presetsToo: true }) }, t('presetsAdd'))),
         h('div', { className: 'dsh-autofit-src-meta' },
-          Number.isFinite(p.entries) ? h('span', null, fmt(t, 'presetsEntries', { n: num(p.entries) })) : null,
+          Number.isFinite(p.entries) ? h('span', null, fmt(t, 'presetsEntries', { n: num(p.entries) }) + ' · ' + p.checkedAt) : null,
           p.license
             ? h('span', { className: 'dsh-autofit-chip' }, fmt(t, 'presetsLicense', { v: p.license }))
             : h('span', { className: 'dsh-autofit-badge dsh-autofit-badge-warn', title: t('presetsLicenseUnknownHint') }, t('presetsLicenseUnknown')),
           p.homepage ? h('a', { href: p.homepage, target: '_blank', rel: 'noreferrer noopener' }, String(p.homepage).replace(/^https?:\/\//, '').replace(/\/$/, '')) : null),
         p.attribution ? h('div', { className: 'dsh-autofit-section-desc' }, h('strong', null, t('presetsAttribution')), ': ', pickText(p.attribution)) : null)
 
-      const checkedAt = presets && presets.length ? presets[0].checkedAt : ''
       return h('div', { className: 'dsh-autofit-detail-backdrop', onMouseDown: (e) => { if (e.target === e.currentTarget && !busy) onClose() } },
         h('aside', { className: 'dsh-autofit-detail', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('sourcesTitle') },
           h('div', { className: 'dsh-autofit-detail-head' },
@@ -1688,7 +1808,8 @@ window.__ModuleLoader__.load({
             presets && presets.length
               ? h('div', { className: 'dsh-autofit-src-list' },
                   h('h3', { className: 'dsh-autofit-section-title' }, t('presetsTitle')),
-                  h('p', { className: 'dsh-autofit-section-desc' }, fmt(t, 'presetsHint', { at: checkedAt || '—' })),
+                  h('p', { className: 'dsh-autofit-section-desc' }, fmt(t, 'presetsHint', { at: starsAt || '—' })),
+                  h('button', { type: 'button', className: 'dsh-autofit-btn', disabled: busy, title: t('starsHint'), onClick: () => void loadPresets(true) }, t('starsRefresh')),
                   presets.map(presetRow))
               : null)))
     }
@@ -2168,10 +2289,21 @@ window.__ModuleLoader__.load({
         pluginCtx = ctx
         // Optional dependency: a hard inject would keep the whole client inactive on hosts without a plugin
         // manager (DSH 0.1.5); a nested inject activates only when the namespace exists.
-        ctx.inject(['remote.pluginManager'], (sub) => {
-          pluginManagerRemote = sub.remote.pluginManager
-          sub.effect(() => () => { pluginManagerRemote = null }, 'dsh-autofit: plugin manager remote')
-        })
+        const managers = new Map()
+        const selectManager = () => {
+          pluginManagerRemote = managers.get('remote:pluginManager') || managers.get('remote.pluginManager') || null
+        }
+        for (const token of ['remote.pluginManager', 'remote:pluginManager']) {
+          ctx.inject([token], (sub) => {
+            const manager = sub.remote.pluginManager
+            managers.set(token, manager)
+            selectManager()
+            sub.effect(() => () => {
+              if (managers.get(token) === manager) managers.delete(token)
+              selectManager()
+            }, 'dsh-autofit: plugin manager remote')
+          })
+        }
         ctx.effect(() => ctx.locale.register(LOCALE_NS, DICTIONARY), 'dsh-autofit: locale dictionary')
 
         ctx.slots.inject('plugins.add.actions', () =>

@@ -155,3 +155,10 @@ test('L2: absence of a browser blocks a web-client pass, while a live host-only 
   assert.equal(legacy.verdict, 'inconclusive')
   assert.equal(legacy.layers.L2.client.status, 'not-executed')
 })
+
+test('a profile recheck rejects a different artifact before boot', async t => {
+  const result = await probe(spec, { ...fixture(t, 'exit'), expected: { name: plugin, version: '1.2.4' } })
+  assert.equal(result.verdict, 'infra-fail')
+  assert.ok(result.codes.includes('trial-mismatch'))
+  assert.equal(result.layers.L2.host, null)
+})

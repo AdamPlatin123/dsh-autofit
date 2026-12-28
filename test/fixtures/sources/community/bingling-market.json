@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-30",
+  "plugins": [
+    {
+      "id": "Example/dsh-search",
+      "type": "cordis-plugin",
+      "name": "dsh-search",
+      "fullName": "Example/dsh-search",
+      "stars": 12,
+      "description": "Search",
+      "descriptionZh": "搜索",
+      "tags": [
+        "dsh-plugin"
+      ],
+      "pushedAt": "2026-11-30",
+      "install": {
+        "method": "pnpm-profile",
+        "risky": false,
+        "commands": [
+          "dsh plugin --profile web add dsh-search",
+          "npm install"
+        ],
+        "dshEngines": "0.4.0-alpha.1",
+        "dshEnginesSource": "dev-dep"
+      },
+      "sources": [
+        "topic"
+      ]
+    }
+  ]
+}

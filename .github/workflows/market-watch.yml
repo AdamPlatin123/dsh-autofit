@@ -1,0 +1,46 @@
+name: Market watch
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 3 * * *' # 03:37 UTC daily
+
+permissions:
+  contents: read
+
+concurrency:
+  group: market-watch-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  markets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      # Only aggregate metadata is cached. Re-run the real reader after any parser change.
+      - uses: actions/cache/restore@v4
+        id: baseline
+        with:
+          path: ${{ runner.temp }}/market-watch.json
+          key: market-watch-v1-${{ hashFiles('lib/sources/**', 'scripts/monitor-markets.mjs') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            market-watch-v1-${{ hashFiles('lib/sources/**', 'scripts/monitor-markets.mjs') }}-
+      - name: Rank and inspect public plugin indexes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/monitor-markets.mjs --cache "$RUNNER_TEMP/market-watch.json"
+
+      # A partial outage should retain each affected source's last good count and record the failure.
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() && steps.baseline.outputs.cache-primary-key != '' }}
+        with:
+          path: ${{ runner.temp }}/market-watch.json
+          key: ${{ steps.baseline.outputs.cache-primary-key }}

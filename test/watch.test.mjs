@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { pathToFileURL } from 'node:url'
 import path from 'node:path'
 import { installWatcher } from '../lib/watch.js'
 
@@ -13,7 +14,7 @@ function setup(t, run = async () => success) {
   const calls = []
   const warnings = []
   const make = options => installWatcher({
-    profileDir, dataDir, hostVersion: '0.3.0-rc.3',
+    profileDir, dataDir, hostVersion: '0.3.0-rc.3', env: {},
     run(spec) { calls.push(spec); return run(spec, calls.length) }, warn: s => warnings.push(s), ...options,
   })
   function put(sub, pkg) {
@@ -143,4 +144,125 @@ test('an unknown host uses only in-memory checks, never a shared unknown-version
   await watcher.tick()
   assert.equal((await watcher.status('p')).version, '1.0.0')
   assert.equal(await anonymous().status('p'), null)
+})
+
+test('installed checks pin the requested profile version and never replace git with a registry request', async t => {
+  const { deps, set, watcher } = setup(t)
+  deps({ p: '^1' })
+  set('1.0.0')
+  assert.equal((await watcher.resolveInstalled('p', '1.0.0')).spec, 'p@1.0.0')
+  for (const v of ['1.0.1', null, 'latest', '*']) assert.equal(await watcher.resolveInstalled('p', v), null)
+  for (const source of ['github:alice/p', 'npm:other@1', 'git+https://example.com/plugin.git', 'workspace:*']) {
+    deps({ p: source })
+    assert.equal(await watcher.resolveInstalled('p', '1.0.0'), null)
+  }
+})
+
+test('manual checks keep verified npm aliases and pinned Git addresses, never background-download them', async t => {
+  const { deps, set, put, watcher, calls } = setup(t)
+  const commit = 'a'.repeat(40)
+  const git = 'git+https://host.example/owner/repo.git#' + commit + '&path:/addons/one'
+  const shorthand = 'github:owner/another#' + commit
+  await watcher.tick()
+  deps({ custom: 'npm:@real/plugin@^2', git, shorthand })
+  put('node_modules/custom', { name: '@real/plugin', version: '2.0.1' })
+  set('1.0.0', 'git')
+  set('1.0.0', 'shorthand')
+  await watcher.tick()
+  assert.deepEqual(calls, [])
+  const alias = await watcher.resolveInstalled('custom', '2.0.1')
+  assert.equal(alias.name, '@real/plugin')
+  assert.equal(alias.dependencyName, 'custom')
+  assert.equal(alias.spec, 'custom@npm:@real/plugin@2.0.1')
+  assert.equal((await watcher.resolveInstalled('git', '1.0.0')).spec, git)
+  assert.equal((await watcher.resolveInstalled('shorthand', '1.0.0')).spec, shorthand)
+  assert.equal(await watcher.resolveInstalled('@real/plugin', '2.0.1'), null)
+  deps({ custom: 'npm:@real/plugin@^1' })
+  assert.equal(await watcher.resolveInstalled('custom', '2.0.1'), null)
+})
+
+test('snapshot uses only a declared dependency, verified installed package name, version and local directory', async t => {
+  const { deps, set, put, profileDir, watcher } = setup(t)
+  deps({ p: 'github:org/p', 'dsh-autofit': '*', '@deepseek-ai/dsh': '*', alias: 'npm:@deepseek-ai/dsh@*' })
+  for (const n of ['p', 'dsh-autofit', '@deepseek-ai/dsh', 'not-declared']) set('1.0.0', n)
+  put('node_modules/alias', { name: '@deepseek-ai/dsh', version: '1.0.0' })
+  const snap = await watcher.snapshotInstalled('p', '1.0.0')
+  assert.equal(snap.dir, realpathSync(path.join(profileDir, 'node_modules/p')))
+  assert.equal(snap.origin, 'git')
+  assert.equal('spec' in snap, false)
+  assert.equal(await watcher.snapshotInstalled('p', '2.0.0'), null)
+  assert.equal(await watcher.resolveInstalled('dsh-autofit', '1.0.0'), null)
+  assert.equal((await watcher.snapshotInstalled('dsh-autofit', '1.0.0')).origin, 'self')
+  for (const name of ['@deepseek-ai/dsh', 'alias', '../p', 'not-declared', null]) {
+    assert.equal(await watcher.snapshotInstalled(name, '1.0.0'), null)
+  }
+  put('node_modules/p', { name: 'p', version: '1.0.0', dsh: { bundle: {} } })
+  assert.notEqual((await watcher.snapshotInstalled('p', '1.0.0')).fingerprint, snap.fingerprint)
+  put('node_modules/p', { name: 'foreign', version: '1.0.0' })
+  assert.equal(await watcher.snapshotInstalled('p', '1.0.0'), null)
+})
+
+test('custom registry hints never leak credentials or cause npm substitution', async t => {
+  const { deps, set, profileDir, watcher, calls, make, put } = setup(t)
+  const mirror = 'https://token:private@registry.example/'
+  await watcher.tick()
+  deps({ '@team/p': '^1', q: '^1' })
+  set('1.0.0', '@team/p')
+  set('1.0.0', 'q')
+  writeFileSync(path.join(profileDir, '.npmrc'), '@team:registry=' + mirror + '\n')
+  await watcher.tick()
+  assert.deepEqual(calls, ['q@1.0.0'])
+  assert.equal(await watcher.resolveInstalled('@team/p', '1.0.0'), null)
+  const snapshot = await watcher.snapshotInstalled('@team/p', '1.0.0')
+  assert.equal(snapshot.origin, 'custom-registry')
+  assert.doesNotMatch(JSON.stringify(snapshot), /private@|registry\.example/)
+  const env = make({ env: { npm_config_registry: mirror } })
+  assert.equal(await env.resolveInstalled('q', '1.0.0'), null)
+  const modules = path.join(profileDir, 'node_modules/.modules.yaml')
+  writeFileSync(modules, 'registries:\n  default: ' + mirror + '\n')
+  assert.equal(await watcher.resolveInstalled('q', '1.0.0'), null)
+  writeFileSync(modules, "registries:\n  '@other': https://private.example\n  default: https://registry.npmjs.org/\n")
+  assert.equal((await watcher.resolveInstalled('q', '1.0.0')).spec, 'q@1.0.0')
+  put('node_modules/q', { name: 'q', version: '1.0.0', _resolved: mirror + 'q.tgz' })
+  assert.equal(await watcher.resolveInstalled('q', '1.0.0'), null)
+})
+
+test('credentialed, mutable, unsupported and ambiguous origins remain local-only', async t => {
+  const { deps, set, watcher } = setup(t)
+  set('1.0.0')
+  const git = 'git+https://host.example/org/p.git#'
+  for (const value of [
+    git + 'main', git + 'a'.repeat(40) + '&path:/../other', git.replace('host', 'secret@host') + 'a'.repeat(40),
+    'git+ssh://git@host.example/org/private.git#' + 'a'.repeat(40), 'git+file:///tmp/project.git',
+    'https://secret@host.example/archive.tgz', 'file://host.example/pkg.tgz', 'workspace:*', 'catalog:',
+  ]) {
+    deps({ p: value })
+    assert.equal(await watcher.resolveInstalled('p', '1.0.0'), null, value)
+    const item = await watcher.snapshotInstalled('p', '1.0.0')
+    assert.equal(item.name, 'p')
+    assert.doesNotMatch(JSON.stringify(item), /secret@host|org\/private/)
+  }
+})
+
+test('file URLs resolve escaped paths, archives must still exist and change with the source', async t => {
+  const { deps, set, put, watcher, dataDir, calls } = setup(t)
+  set('1.0.0')
+  put('../my project', { name: 'p', version: '1.0.0' })
+  const dir = path.join(dataDir, 'my project')
+  deps({ p: pathToFileURL(dir).href })
+  assert.equal((await watcher.resolveInstalled('p', '1.0.0')).spec, dir)
+  await watcher.tick()
+  const archive = path.join(dataDir, 'plugin.tar.gz')
+  deps({ p: 'file:../plugin.tar.gz' })
+  assert.equal(await watcher.resolveInstalled('p', '1.0.0'), null)
+  writeFileSync(archive, 'first')
+  await watcher.tick()
+  assert.deepEqual(calls, [])
+  const first = await watcher.resolveInstalled('p', '1.0.0')
+  assert.equal(first.spec, archive)
+  writeFileSync(archive, 'replacement')
+  assert.notEqual((await watcher.resolveInstalled('p', '1.0.0')).fingerprint, first.fingerprint)
+  rmSync(archive)
+  assert.equal(await watcher.resolveInstalled('p', '1.0.0'), null)
+  assert.equal((await watcher.snapshotInstalled('p', '1.0.0')).origin, 'archive')
 })

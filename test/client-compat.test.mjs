@@ -12,26 +12,31 @@ const source = readFileSync(new URL('../bundle/client.js', import.meta.url), 'ut
 const t = key => key
 const reply = body => ({ json: async () => body })
 
-function client(fetch, installBundle, timers = {}) {
+function client(fetch, installBundle, timers = {}, ctx = {}) {
   let definition, current
   const window = { __ModuleLoader__: { load: d => { definition = d } }, addEventListener() {}, removeEventListener() {} }
-  vm.runInNewContext(source, { window, fetch, setTimeout: () => {}, ...timers })
+  vm.runInNewContext(source, { window, URL, fetch, setTimeout: () => {}, clearTimeout: () => {}, ...timers })
+  const same = (a, b) => a && b && a.length === b.length && a.every((d, j) => d === b[j])
   const React = {
     createElement: (type, props, ...children) => ({ type, props, children }),
     Fragment: 'Fragment',
-    useCallback: f => f,
-    useRef: value => ({ current: value }),
+    useCallback(f, deps) {
+      const i = current.i++
+      if (!same(current[i]?.deps, deps)) current[i] = { f, deps }
+      return current[i].f
+    },
+    useRef: value => current[current.i++] ??= { current: value },
     useState: initial => {
       const hooks = current
       const i = hooks.i++
       if (!(i in hooks)) hooks[i] = initial
-      return [hooks[i], value => { hooks[i] = value }]
+      return [hooks[i], value => { hooks[i] = typeof value === 'function' ? value(hooks[i]) : value }]
     },
     useEffect: (effect, deps) => {
       const hooks = current
       const i = hooks.i++
       const old = hooks[i]
-      if (old && old.deps.length === deps.length && deps.every((d, j) => d === old.deps[j])) return
+      if (same(old?.deps, deps)) return
       hooks.effects.push(() => {
         old?.cleanup?.()
         hooks[i] = { deps, cleanup: effect() }
@@ -45,6 +50,7 @@ function client(fetch, installBundle, timers = {}) {
     effect: fn => fn(),
     locale: { register: () => {}, bind: () => t },
     slots: { inject: (_, fn) => fn(), register: (slot, render) => { slots[slot.name] = render } },
+    ...ctx,
   })
   // Flush effects *after* render: an effect that clears stale state still leaves
   // one incorrect frame, which the assertions on the returned tree must catch.
@@ -59,7 +65,7 @@ function client(fetch, installBundle, timers = {}) {
       return tree
     }
   }
-  return { plugin, mount, badge: () => mount(slots['plugins.detail.badge']), detail: mount(slots['plugins.detail.section']) }
+  return { plugin, mount, tab: mount(slots['plugins.tab']), badge: () => mount(slots['plugins.detail.badge']), detail: mount(slots['plugins.detail.section']) }
 }
 
 const bundle = (name, version, installed = true) => ({ subject: { kind: 'bundle', pkg: { name, version, installed } } })
@@ -426,4 +432,165 @@ test('manual repair uses the failed pin and does not retry a native version reje
     await flush()
     assert.deepEqual(calls, expected)
   }
+})
+
+function findNode(tree, type, label) {
+  if (Array.isArray(tree)) return tree.map(node => findNode(node, type, label)).find(Boolean)
+  if (tree && (tree.type === type || tree.type?.name === type) && (!label || tree.children.includes(label))) return tree
+  return tree?.children?.map(child => findNode(child, type, label)).find(Boolean)
+}
+
+test('0.4 colon and pre-0.4 dot service tokens work independently across host reconnects', async () => {
+  const installs = [], release = {}, attach = {}
+  const { plugin } = client(() => reply({ ok: false }), null, {}, {
+    inject([token], mount) {
+      attach[token] = () => mount({
+        remote: { pluginManager: { installBundle() { installs.push(token); return { application: 'applied' } } } },
+        effect: fn => { release[token] = fn() },
+      })
+    },
+  })
+  const old = 'remote.pluginManager', current = 'remote:pluginManager'
+  attach[current]()
+  await plugin.installReady({ ...job, id: 'new' })
+  attach[old]()
+  await plugin.installReady({ ...job, id: 'alias' })
+  release[current]()
+  await plugin.installReady({ ...job, id: 'legacy' })
+  release[old]()
+  await plugin.installReady({ ...job, id: 'no-manager' })
+  assert.deepEqual(installs, [current, current, old])
+})
+
+test('installed details ask for profile resolution, never guess an npm package or show a stale result', async () => {
+  const calls = []
+  const { detail } = client((path, opts) => {
+    calls.push([path, JSON.parse(opts.body)])
+    return reply(calls.length === 1 ? { ok: true, value: { verdict: 'pass' } }
+      : { ok: false, error: { code: 'autofit/unknown-origin' } })
+  })
+  const first = bundle('demo', '1.2.0')
+  const next = bundle('demo', '1.3.0')
+  findNode(detail(first), 'button', 'bundleCheck').props.onClick()
+  await flush()
+  assert.equal(findNode(detail(first), 'CheckSummary').props.result.verdict, 'pass')
+  assert.equal(findNode(detail(next), 'CheckSummary'), undefined)
+  findNode(detail(next), 'button', 'bundleCheck').props.onClick()
+  await flush()
+  assert.equal(findNode(detail(next), 'ErrorBox').props.message, 'bundleUnknownOrigin')
+  const unknown = findNode(detail(bundle('demo')), 'button', 'bundleCheck')
+  assert.equal(unknown.props.disabled, true)
+  unknown.props.onClick()
+  assert.deepEqual(calls, [
+    ['/api/autofit/check', { installed: { name: 'demo', version: '1.2.0' } }],
+    ['/api/autofit/check', { installed: { name: 'demo', version: '1.3.0' } }],
+  ])
+})
+
+const market = { id: 'host-a', kind: 'host-market', url: 'https://market.test/index.json', enabled: true, title: 'Selected index', trust: 'trusted' }
+const firstSource = { id: 'a', kind: 'builtin-index', enabled: true, title: 'Other index', trust: 'builtin' }
+const marketOffer = {
+  key: 'n:tool', name: 'tool', title: 'Tool', version: '1.2.3', spec: 'tool@1.2.3',
+  sources: ['a', market.id], chosenSource: market.id, install: { kind: 'npm' }, trust: market.trust,
+}
+
+async function marketClient(item) {
+  const calls = []
+  const catalog = { items: [item], sourceStatus: [firstSource, market], total: 1 }
+  const listeners = {}
+  const { tab, mount } = client((path, options) => {
+    calls.push({ path, body: JSON.parse(options.body) })
+    if (path.endsWith('/catalog')) return reply({ ok: true, value: catalog })
+    return reply({ ok: false, error: { message: 'stub' } })
+  }, null, {
+    setTimeout: f => f(), document: { documentElement: { lang: 'en' }, querySelector: () => ({}) },
+  }, { remote: { $on(name, fn) { listeners[name] = fn; return () => { delete listeners[name] } } } })
+  tab()
+  await flush()
+  return {
+    tab, calls, catalog, listeners,
+    viewDetail() {
+      findNode(tab(), 'button', 'detailOpen').props.onClick()
+      const view = findNode(tab(), 'CatalogDetail')
+      return mount(view.type)(view.props)
+    },
+  }
+}
+
+test('DSH source selection keeps the chosen offer and invalidates on native market changes', async () => {
+  const { tab, calls, catalog, listeners, viewDetail } = await marketClient(marketOffer)
+  assert.equal(findNode(tab(), 'span', 'Selected index').props.title, market.url)
+  findNode(tab(), 'select').props.onChange({ target: { value: market.id } })
+  assert.equal(findNode(tab(), 'button', 'tabInstall'), undefined)
+  await flush()
+  assert.deepEqual(calls.at(-1).body.sources, [market.id])
+  const detail = viewDetail()
+  assert.ok(findNode(detail, 'span', market.url))
+  findNode(detail, 'button', 'tabInstall').props.onClick({})
+  await flush()
+  assert.deepEqual(calls.at(-1), {
+    path: '/api/autofit/job/start',
+    body: { key: marketOffer.key, sourceId: market.id, spec: marketOffer.spec, allowBuilds: [] },
+  })
+  catalog.items = [{ ...marketOffer, chosenSource: firstSource.id, trust: firstSource.trust }]
+  listeners['plugin-market/changed']()
+  await flush()
+  assert.ok(findNode(tab(), 'button', 'tabInvalidOffer').props.disabled)
+  catalog.sourceStatus = [firstSource]
+  listeners['plugin-market/changed']()
+  await flush()
+  assert.equal(findNode(tab(), 'ErrorBox').props.message, 'tabUnavailable')
+  assert.equal(findNode(tab(), 'button', 'tabInstall'), undefined)
+})
+
+test('browse-only, incompatible and ambiguous catalog buttons never trigger a trial', async () => {
+  for (const [overrides, label] of [
+    [{ trust: 'browse' }, 'sourcesTrustBrowse'],
+    [{ compatible: false }, 'tabIncompatible'],
+    [{ stale: true }, 'tabStale'],
+    [{ chosenSource: null }, 'tabInvalidOffer'],
+    [{ trust: 'builtin' }, 'tabInvalidOffer'],
+    [{ sources: ['a'] }, 'tabInvalidOffer'],
+    [{ install: null }, 'tabInvalidOffer'],
+  ]) {
+    const { tab, calls, viewDetail } = await marketClient({ ...marketOffer, ...overrides, homepage: 'javascript:alert(1)' })
+    const detail = viewDetail()
+    assert.equal(findNode(detail, 'a'), undefined)
+    for (const tree of [tab(), detail]) {
+      const { props } = findNode(tree, 'button', label)
+      assert.ok(props.disabled)
+      props.onClick({})
+    }
+    assert.equal(calls.length, 1)
+  }
+})
+
+test('market management shows the URL, refreshes a single index and requires explicit trust confirmation', async () => {
+  const writes = []
+  const active = { ...market, trust: 'browse', state: 'stale' }
+  const { tab, mount } = client((path, init) => {
+    const body = JSON.parse(init.body)
+    if (path.endsWith('/refresh') || path.endsWith('/set')) writes.push({ path, body })
+    if (path.endsWith('/refresh')) active.state = 'ok'
+    if (path.endsWith('/set')) active.trust = body.trust
+    return reply({ ok: true, value: { sources: [active], presets: [], items: [], total: 0 } })
+  })
+  findNode(tab(), 'button', 'sourcesOpen').props.onClick()
+  const view = findNode(tab(), 'SourcesPanel')
+  const panel = mount(view.type)
+  const render = () => panel(view.props)
+  render()
+  await flush()
+  assert.ok(findNode(render(), 'div', market.url))
+  findNode(render(), 'button', 'sourcesRefresh').props.onClick()
+  await flush()
+  assert.deepEqual(writes, [{ path: '/api/autofit/sources/refresh', body: { id: market.id } }])
+  findNode(render(), 'button', 'sourcesMarkTrusted').props.onClick()
+  assert.equal(writes.length, 1)
+  findNode(render(), 'button', 'sourcesConfirm').props.onClick()
+  await flush()
+  assert.deepEqual(writes[1], { path: '/api/autofit/sources/set', body: { id: market.id, trust: 'trusted' } })
+  findNode(render(), 'button', 'sourcesMarkBrowse').props.onClick()
+  await flush()
+  assert.deepEqual(writes[2], { path: '/api/autofit/sources/set', body: { id: market.id, trust: 'browse' } })
 })
