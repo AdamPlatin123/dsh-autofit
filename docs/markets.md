@@ -31,5 +31,5 @@
 ## 动态更新
 
 - 打开来源列表直接读快照。主动刷新星数才请求 GitHub 的公开仓库元数据，最多三个并发，成功后缓存 24 小时。有仓库请求失败则保留完整的上次排名。只拉取已启用的插件目录，可以单独刷新一个来源。
-- 默认分支启用 [Market watch](../.github/workflows/market-watch.yml) 后，每天 UTC 03:37 重算预设排名，最多同时解析两个市场，用 ETag 和名称、版本摘要发现变化。Actions 摘要显示条目数、新旧差异、跳过数和失败原因。缺少排名或读取失败会让任务失败，保留上次成功的基线。巡检不执行插件、不写仓库，也不会自动安装、升级或授予信任。
+- [Market watch](../.github/workflows/market-watch.yml) 在本仓索引相关 PR 上进行只读核验，默认分支启用后每天 UTC 03:37 重算预设排名，最多同时解析两个市场，用 ETag 和名称、版本摘要发现变化。Actions 摘要显示条目数、新增或更新目标示例、跳过数和失败原因。缺少排名或读取失败会让任务失败，保留上次成功的基线。巡检不执行插件、不写仓库，也不会自动安装、升级或授予信任。
 - 可运行 `node scripts/monitor-markets.mjs --stars-only` 单独取星数，或 `node scripts/monitor-markets.mjs --cache /tmp/autofit-market-watch.json` 执行完整巡检。后者可能下载多个大型目录。新市场先核对来源和授权，加入预设与最小测试样本后参与排名。

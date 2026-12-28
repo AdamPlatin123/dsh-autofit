@@ -8,15 +8,24 @@ import { queryStars, pool, safe, reason, etag } from '../lib/sources/stars.js'
 import { loadSource, normalizeSourceUrl } from '../lib/sources/store.js'
 
 const hash = text => createHash('sha256').update(text).digest('hex')
-function summarize(offerings, meta) {
+function summarize(offerings, meta, old) {
+  const baseline = new Set(old?.fingerprints)
+  const fingerprints = []
+  const changes = []
   let latest = offerings[0]
   const pairs = offerings.map(item => {
     if ((item.publishedAt ?? 0) > (latest.publishedAt ?? 0)) latest = item
-    return JSON.stringify([item.name, item.version])
+    const pair = JSON.stringify([item.name, item.version, item.install?.spec])
+    const fingerprint = hash(pair).slice(0, 24)
+    fingerprints.push(fingerprint)
+    if (baseline.size && !baseline.has(fingerprint) && changes.length < 3)
+      changes.push(safe(item.version ? `${item.name}@${item.version}` : item.name))
+    return pair
   })
   return {
     count: offerings.length, skipped: meta.skipped, etag: etag(meta.etag),
-    // Detect changes even if the number of plugins stayed fixed. Persist only a digest and one example.
+    // Persist fingerprints, never the index, descriptions or installation addresses.
+    fingerprints, changes,
     digest: hash(pairs.sort().join('\n')),
     example: safe(latest.version ? `${latest.name}@${latest.version}` : latest.name),
     dated: !!latest.publishedAt,
@@ -45,11 +54,11 @@ async function inspect(preset, old, fetch, timeoutMs) {
       return response
     },
   })
-  if (unchanged) return { summary: old, unchanged }
+  if (unchanged) return { summary: { ...old, changes: [] }, unchanged }
   if (meta.state !== 'ok' || meta.partial) return { error: reason(meta.error) }
   if (!offerings.length) return { error: 'empty' }
   if (format && meta.format !== format && meta.format !== `community:${format}`) return { error: 'format-changed' }
-  return { summary: summarize(offerings, meta) }
+  return { summary: summarize(offerings, meta, old) }
 }
 
 export async function monitorMarkets({
@@ -105,11 +114,16 @@ export function renderSummary({ snapshot, errors, rows, dropped, healthy, limit 
     '|--:|---|--:|--:|--:|---|---|---|',
   ]
   rows.forEach(({ repo, stars, summary: s, previous, recovered, unchanged, error, delta, changed }, i) => {
-    const diff = delta === null ? '—' : (delta > 0 ? '+' : '') + delta + (changed && !delta ? ' · 名称或版本有变' : '')
+    const diff = delta === null ? '—' : (delta > 0 ? '+' : '') + delta + (changed && !delta ? ' · 名称、版本或安装目标有变' : '')
     const example = s ? '`' + safe(s.example) + '`' + (s.dated ? '' : '（无日期示例）') : '—'
     const status = error || (recovered ? '恢复' : unchanged ? '304 未变' : '正常')
     lines.push(`| ${i + 1} | ${repo} | ${stars} | ${s?.count ?? '—'} | ${s?.skipped ?? '—'} | ${diff} ${previous ? safe(previous) : ''} | ${example} | ${status} |`)
   })
+  for (const row of rows) {
+    const changes = row.summary?.changes
+    if (changes?.length) lines.push('', '- ' + row.repo + ' 新增或更新的安装目标 ' +
+      changes.map(name => '`' + safe(name) + '`').join('、'))
+  }
   return lines.join('\n') + '\n'
 }
 

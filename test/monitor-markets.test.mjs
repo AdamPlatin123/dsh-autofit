@@ -89,11 +89,16 @@ test('conditional requests reuse only successful summaries, failures preserve th
   const recovered = await monitorMarkets({ ...one, previous: outage.cache, asOf: '2026-01-04',
     fetch: async url => github(url) ? stars(130) : index(plugin('two'), plugin('one')) })
   assert.equal(recovered.rows[0].delta, 1)
+  assert.deepEqual(recovered.rows[0].summary.changes, ['two@1.0.0'])
   assert.equal(recovered.rows[0].previous, '2026-01-02')
   assert.match(renderSummary(recovered), /恢复/)
   const updated = await monitorMarkets({ ...one, previous: recovered.cache,
     fetch: async url => github(url) ? stars(130) : index(plugin('one', '1.1.0'), plugin('two')) })
-  assert.match(renderSummary(updated), /名称或版本有变/)
+  assert.match(renderSummary(updated), /名称、版本或安装目标有变/)
+  assert.deepEqual(updated.rows[0].summary.changes, ['one@1.1.0'])
+  assert.match(renderSummary(updated), /one@1\.1\.0/)
+  const same = await monitorMarkets({ ...one, previous: updated.cache, fetch: async () => new Response(null, { status: 304 }) })
+  assert.deepEqual(same.rows[0].summary.changes, [])
 })
 
 test('rank errors, malformed documents, redirects, unsolicited 304s and timeouts cannot become green', async () => {
@@ -128,6 +133,7 @@ test('a GitHub outage never invents a ranking or loses the previous index baseli
   const recovered = await monitorMarkets({ ...one, previous: outage.cache,
     fetch: async url => github(url) ? stars(52) : index(plugin('one'), plugin('two')) })
   assert.equal(recovered.rows[0].delta, 1)
+  assert.deepEqual(recovered.rows[0].summary.changes, ['two@1.0.0'])
   assert.equal(recovered.rows[0].recovered, true)
 })
 

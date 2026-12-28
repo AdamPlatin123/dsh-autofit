@@ -2,6 +2,11 @@ name: Market watch
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/market-watch.yml'
+      - 'scripts/monitor-markets.mjs'
+      - 'lib/sources/**'
   schedule:
     - cron: '37 3 * * *' # 03:37 UTC daily
 
@@ -14,6 +19,7 @@ concurrency:
 
 jobs:
   markets:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -40,7 +46,7 @@ jobs:
 
       # A partial outage should retain each affected source's last good count and record the failure.
       - uses: actions/cache/save@v4
-        if: ${{ !cancelled() && steps.baseline.outputs.cache-primary-key != '' }}
+        if: ${{ github.event_name != 'pull_request' && !cancelled() && steps.baseline.outputs.cache-primary-key != '' }}
         with:
           path: ${{ runner.temp }}/market-watch.json
           key: ${{ steps.baseline.outputs.cache-primary-key }}
