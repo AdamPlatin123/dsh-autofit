@@ -1,13 +1,16 @@
 # dsh-autofit
 
-DSH 插件自动适配：装之前先实测，装不上自动修，有更新先试。
+DSH 插件适配工具。升级前可以离线对比声明，安装前可以隔离试装。能定位的错误会在副本中修复并复测。
+
+[版本覆盖、证据与验证方法](docs/compatibility.md) · [逐标签记录](lib/contracts.json)
 
 本仓包含：
 
 - **DSH 组合包（插件页内）**：
-  - 「添加插件」菜单 →「Install with Autofit…」：任意来源（npm、git、tarball、本地路径）输入后点「Install with autofix」即可。右下角弹出小窗，依次进行试装、规则修复、agent 修复、安装，直到装好为止（只有 npm 包和本地文件能修复；git、GitHub、远程 tarball 只做试装，见下文「信任模型」）；小窗可以最小化成角落里的胶囊，也可以关掉，任务在后台继续跑；
+  - 「添加插件」菜单 →「Install with Autofit…」：任意来源（npm、git、tarball、本地路径）输入后点「Install with autofix」即可。右下角弹出小窗，先试装。通过后才提供安装，适合修复的失败会进入规则或 agent 修复（只有 npm 包和本地文件能修复；git、GitHub、远程 tarball 只做试装，见下文「信任模型」）；小窗可以最小化成角落里的胶囊，也可以关掉，任务在后台继续跑；
   - 「Autofit」标签页：awesome 索引、DSH 插件市场里配置的索引、你添加的索引等多个来源合并成的插件目录，叠加雷达判定，每张卡片都有「Install with autofix」（见下文「插件来源」）；
-  - 插件详情页：「Autofit check」区块 + 标题旁标签；任何入口装进来的插件，约 1 分钟内在后台自动补测一次。
+  - 插件详情页：「Autofit check」区块 + 标题旁标签；运行期间发现受支持的包新增或实际版本变化时，排队补做安装检查。
+- **`dsh-autofit/compat`** 提供单包和整套 profile 的离线版本预检。
 - **`dsh-autofit/probe`**：零依赖的 L1/L2 试装器（L1 真实安装 + L2 host/client 两端加载）；
 - **`dsh-autofit/autofix`**：试装 → 套用修复规则 → 重新打包 → 再试装（最多 3 轮）；
 - **`dsh-autofit/describe`**：L0 静态画像（类型、目标 profile、对 profile 的影响、运行要求）；
@@ -24,7 +27,20 @@ dsh --profile web                             # 插件页 → Add plugin 下拉 
 
 命令行单独使用：`npx dsh-autofit probe <插件>` / `npx dsh-autofit fix <插件>`。
 
-### 跨版本实测（2026-11-06）
+### 升级前离线预检
+
+在本仓源码目录运行以下命令。工具只读本地清单，不导入插件，不连接 npm，不改 profile。
+
+```sh
+# 单个插件，省略 --dsh 时列出快照中的全部标签
+node bin/dsh-autofit.js compat ./my-plugin --dsh 0.1.7-rc.1,0.2.1-alpha.4,0.4.0-rc.1 --node 24.24.0
+# 整套已安装依赖，以第一项为基线，列出升级后新增的声明冲突
+node bin/dsh-autofit.js compat --profile "$HOME/.dsh/profiles/web" --dsh 0.3.0-rc.3,0.4.0-rc.1 --json
+```
+
+`range-match` 只表示版本范围匹配。缺少声明、未知版本、无组合包入口和读取失败应单独核验。退出码 0 表示没发现明确冲突，2 表示存在冲突，3 表示批量读取不完整且无其他冲突，64 表示调用或清单有误。脚本若要求全部可判定，还应检查 JSON 里的 `needsReview`、`unresolved` 或每行的 `status`。
+
+### 旧版运行记录（2026-11-06，保留作参考）
 
 | DSH | 入口 | 检查接口 |
 |---|---|---|
@@ -72,15 +88,12 @@ r.codes            // 诊断码，供修复阶梯使用：schema-additional-prop
 
 **client 端检查：** 不依赖 puppeteer，通过 Node 内置的 WebSocket 走 Chrome DevTools 协议，使用本机已有的 Chrome / Edge / Chromium（可用 `DSH_AUTOFIT_BROWSER` 指定）。找不到浏览器时，client 端标为 `unverified`。
 
-### 支持的 DSH 版本（实测 0.0.1-rc.5 至 0.2.2-alpha.3）
+### 版本判定与后台检查
 
-| 档位 | 版本 | probe 的行为 |
-|---|---|---|
-| full | ≥ 0.2.1 | 能识别原生版本拒装和 `allow-version` 豁免；host 端失败时打警告并继续启动；client 端检查完整 |
-| standard | 0.1.5 – 0.2.0 | 没有原生版本检查；0.1.5 上 host 端失败会让 DSH 起不来（`fatal`）；client 端检查完整 |
-| basic | ≤ 0.1.2 | host 端失败会在打印 URL 后让启动崩溃；client 包是懒加载的，标为 `not-executed` |
-
-各版本的失败信号格式不同，都由 `lib/probe/signals.js` 解析，测试用例全部来自真实日志（`test/probe-signals.test.mjs`）。
+- 以 [DSH 源码快照](lib/contracts.json) 中的确切标签判断安装门槛。最早观察到 `0.1.7-rc.1` 检查 DSH peer，`0.2.1-alpha.4` 开始优先检查 `engines.dsh`。未收录版本保留未知状态。运行时的入口仍按实际可用服务和插槽注册。
+- L1 要求目标包已经被选为 profile 里的插件层。宿主退出、目标不明或缺少必要的客户端验证时，不能认定已通过。旧格式分阶段试装记录需要重新执行安装阶段。
+- 启动时只记基线，之后每 60 秒对比直接依赖的声明和实际版本。普通 npm 依赖按精确版本试装，目录和本地压缩包按原路径处理。远程 Git、别名、工作区等无法可靠复现的来源跳过。后台只做 L1，可能产生下载。用 `DSH_AUTOFIT_BACKGROUND=off` 启动 DSH 可关闭。后台不主动查询新版本或自动升级。
+- 结果按 profile、宿主、Node、平台和包身份隔离。换版后隐藏旧结果。新版客户端与宿主配合时，同一安装任务只允许一个窗口执行。若 15 分钟仍无确认，需先到插件管理页核对结果。
 
 ## autofix：修复阶梯
 
@@ -90,8 +103,8 @@ npx dsh-autofit fix <插件 spec> [--allow-builds node-pty] [--json]
 
 | 层级 | 规则 | 来源（实测） |
 |---|---|---|
-| A 机械 | 只放宽宿主报出的不满足项（peer / `engines.dsh`），追加 `|| ^<宿主版本>`；`dependencies` 不动（放宽会换掉装进来的依赖版本） | 版本声明保守的插件 |
-| A 机械 | 旧 patch 写法（顶层映射）→ 顶层列表 | insurance-actuary |
+| 版本冲突 | 停止自动修复，保留 `engines` 与 peer 声明，提示选择兼容版本 | 原生拒装 |
+| A 机械 | 仅将可唯一确认的旧式单个 `insert` 映射包成列表 | insurance-actuary |
 | B 规则 | 按宿主报错路径给 object schema 补 `additionalProperties: true`：只改 `properties: {…}` 里的那个键，或 `.register(…)` 里的根 schema | period-report |
 | B 规则 | 工具补 `output { schema, render }` | insurance-actuary |
 | B 规则 | 已知服务改名（`settingsScope → configForms`，卡片 DSH-0.1.7-J1-27）：只改 `inject` 声明和从插件上下文取服务的地方（`ctx.x`、`ctx.get('x')`），同名的存储键、日志文字、配置字段不动 | vision-router（实测不足以修好，见下） |
@@ -100,7 +113,7 @@ npx dsh-autofit fix <插件 spec> [--allow-builds node-pty] [--json]
 
 修复版是 `<版本>+autofit.N` 的本地 tarball（文件名带内容哈希，后来的修复不会覆盖已安装的那个），`package.json` 的 `autofit` 字段记录来源（本地文件只记文件名）与每条改动；原包从不修改；仍未通过的修复版不提供安装。
 
-实测（DSH 0.2.1-rc.2，隔离网络容器）：9 个真实插件中自动修好 5 个（period-report、insurance-actuary、voice-webspeech、dsh-web-access、dsh-tui 0.11.1）；vscode-workbench 在批准 `node-pty` 构建后修好；vision-router / codex-connect 改名后仍失败（新服务接口形状也变了），如实标为需 agent；harness-one 标为需 agent。
+历史实测（DSH 0.2.1-rc.2，隔离网络容器，本轮未复跑）：9 个真实插件中自动修好 5 个（period-report、insurance-actuary、voice-webspeech、dsh-web-access、dsh-tui 0.11.1）；vscode-workbench 在批准 `node-pty` 构建后修好；vision-router / codex-connect 改名后仍失败（新服务接口形状也变了），如实标为需 agent；harness-one 标为需 agent。
 
 ### 修复 agent
 
@@ -109,7 +122,7 @@ npx dsh-autofit fix <插件 spec> [--allow-builds node-pty] [--json]
 - agent 只拿到 6 个工具：`list_files` / `read_file` / `write_file` / `replace_in_file`（只能访问插件副本目录，拒绝绝对路径和 `..` 越界）、`run_trial`（打包 + 真实试装）、`finish`；没有 shell；
 - 系统提示里附带实验室里发现的已知破坏性变更（peer 范围、patch 写法、schema、工具 output、服务改名……）；
 - 只有最后一次 `run_trial` 通过才算修好，agent 自己说「修好了」不算数；
-- 护栏（`lib/autofix/guard.js`）：每次 `run_trial` 前把副本和规则修复后的版本比对，下列改动会被拒绝试装，agent 得先改回去：改 `package.json` 的 `name` / `scripts` / `bin` / `dependencies` / `optionalDependencies` / `dsh.bundle`；改 bundle patch 文件；删掉 `.register(…)` 调用；清空文件；收窄或删除 peer / `engines` 范围；改动超过 8 个文件或 200 行；
+- 护栏（`lib/autofix/guard.js`）：每次 `run_trial` 前把副本和规则修复后的版本比对，下列改动会被拒绝试装，agent 得先改回去：改 `package.json` 的 `name` / `scripts` / `bin` / `dependencies` / `optionalDependencies` / `dsh.bundle`；改 bundle patch 文件；删掉 `.register(…)` 调用；清空文件；更改 peer 或 `engines` 范围；改动超过 8 个文件或 200 行；
 - agent 的改动写进修复版：`autofit.changes` 按文件记录增删行数，完整 diff 在包内的 `autofit.diff`；
 - agent 修好的版本不会自动安装：小窗显示 diff，你点「安装修复版」才装，点「放弃」则不装（刷新页面后也不会装）；规则修好的版本照旧直接安装；
 - 下载源码不依赖 npm（直接请求 registry，依次尝试 npmjs、npmmirror），Desktop 等没有 npm 的环境也能用。
@@ -139,6 +152,8 @@ npx dsh-autofit fix <插件 spec> [--allow-builds node-pty] [--json]
 
 **合并：** 同名且同一 GitHub 仓库的条目合成一张卡片，卡片上列出每个来源的报价；同名但仓库不同的分成几张卡片并标为冲突（不在 GitHub 上的 git / tarball 条目按安装地址单独成卡）；已经有别的来源收录的仓库，不再从「雷达收录的仓库」重复出现。来源按优先级排序（awesome 10、宿主市场 20 起、你添加的 30 起、雷达仓库 90、npm 95，可以改），卡片上安装的是优先级最高的来源给出的版本，标题、描述、分类也优先取它的。
 
+仅在来源地址和宿主版本匹配时复用目录缓存。npm 翻页中断时优先保留上一次完整结果。
+
 **加载：** 每个来源单独加载、单独缓存在 `<DSH_HOME>/autofit/sources-cache/<id>.json`。成功后 30 分钟内不再请求；失败的来源（包括雷达）2 分钟后重试，期间继续用上次的缓存（状态 `stale`）。到期重新加载时目录请求不等它，先用手上的数据回答；只有从未加载成功过的来源会让请求等待。关掉的来源，数据立即从内存释放。只要有一个来源有数据，目录就能打开。单次下载限时 20 秒（含正文）、最大 128 MiB；你添加的索引不跟随重定向。来源设置保存在 `<DSH_HOME>/autofit/sources.json`。
 
 ### 信任模型
@@ -161,6 +176,8 @@ npx dsh-autofit fix <插件 spec> [--allow-builds node-pty] [--json]
 | `/api/autofit/sources/set` | `{ id, enabled?, trust?, priority? }` / `{ add: { url, trust?, title? } }` / `{ add: { presetId, trust? } }` / `{ remove: id }` | 修改来源；按 `presetId` 添加时地址和标题取自预设 |
 | `/api/autofit/sources/refresh` | `{ id? }` | 立即重新加载一个或全部来源 |
 | `/api/autofit/job/start` | `{ spec, allowBuilds?, key?, sourceId? }` | 「用 Autofit 安装」；带 `sourceId` 时按上面的信任规则检查 |
+| `/api/autofit/job/claim` | `{ id, approved? }` | 仅首次认领可执行安装，审核任务要求明确批准 |
+| `/api/autofit/status` | `{ name?, version? }` | 当前安装版本对应的后台 L1 结果 |
 
 ### 预设市场
 
@@ -199,7 +216,7 @@ npx dsh-autofit fix <插件 spec> [--allow-builds node-pty] [--json]
 桌面版内置自己的 DSH 运行时，版本可能和全局 CLI 不同。有两种桌面版：
 
 - **官方 DeepSeek Harness**（深度求索发布，签名为 Hangzhou DeepSeek Artificial Intelligence Co., Ltd.，从 deepseek.com 下载）：运行时在 `resources/app.asar/dsh/node_modules/@deepseek-ai/dsh`，0.2.2-rc.1 与应用版本号一致。运行时打在 asar 里，只有 Electron 读得到，所以 probe 用应用本身的 Electron-as-Node 运行它；0.2.1+ 在这种模式下能加载 profile 插件，L1/L2 完整。pnpm 在 asar 外的 `resources/runtime/primary-runtime/dependencies/pnpm`，PATH 上没有 pnpm 时自动用它。
-- **社区 DSH Desktop**（anywhere-labs/deepseek-harness-desktop，版本号 2.0.x，非官方）：运行时在 `resources/app`（≤2.0.18）或 `resources/app.asar`（≥2.0.22）。未打包进 asar 的运行时优先用系统里能运行该版本 DSH 的 Node（≥22；DSH 0.2.1+ 的 `bin.js` 依赖 `import.meta.main`，需 ≥22.18 或 ≥24.2）；没有 Node 且运行时低于 0.2.1（2.0.12 内置 0.1.5-rc.2）时，只做 L1（安装与版本检查），L2 标为 `unverified`，因为这些版本在 Electron-as-Node 下解析不到 profile 里的包。
+- **社区 DSH Desktop**（anywhere-labs/deepseek-harness-desktop，版本号 2.0.x，非官方）：运行时在 `resources/app`（≤2.0.18）或 `resources/app.asar`（≥2.0.22）。未打包进 asar 的运行时优先用系统里能运行该版本 DSH 的 Node（≥22；使用 `import.meta.main` 的构建需 Node 22.18+ 的 22.x 或 24.2+，同时满足宿主的 `engines.node`）；没有 Node 且运行时低于 0.2.1（2.0.12 内置 0.1.5-rc.2）时，只做 L1（安装与版本检查），L2 标为 `unverified`，因为这些版本在 Electron-as-Node 下解析不到 profile 里的包。
 
 ## 开发
 
@@ -207,6 +224,8 @@ npx dsh-autofit fix <插件 spec> [--allow-builds node-pty] [--json]
 npm test                        # 单元测试（含官方 format-1 校验器，需要本机装有 dsh）
 node scripts/build-index.mjs    # 生成雷达叠加索引
 npm run check:release           # 检查 npm pack 会发出去的内容
+node scripts/smoke-compat.mjs   # 真实 DSH 0.3.0-rc.3、pnpm 与本地样例
+node --expose-gc scripts/bench-sources.mjs 60000 7  # 离线目录基准
 ```
 
 ### 发布

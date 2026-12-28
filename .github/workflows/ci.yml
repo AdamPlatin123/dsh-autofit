@@ -18,7 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # 0.2.1 is the oldest DSH whose bin.js needs import.meta.main (Node ≥22.18); latest needs Node ≥24.9.
+          # Node 22.18+ covers older import.meta.main launchers. Later hosts also enforce engines.node.
           - { os: ubuntu-latest, node: 22, dsh: 0.2.1-rc.2 }
           - { os: ubuntu-latest, node: 24, dsh: latest }
           - { os: windows-latest, node: 22, dsh: 0.2.1-rc.2 }
@@ -38,15 +38,15 @@ jobs:
       - run: npm test
 
   package:
-    name: package (${{ matrix.os }}, pnpm ${{ matrix.pnpm }})
+    name: package (${{ matrix.os }}, dsh ${{ matrix.dsh }}, pnpm ${{ matrix.pnpm }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           # pnpm 9 is the one that refuses `add` in the profile workspace without -w.
-          - { os: ubuntu-latest, pnpm: latest }
-          - { os: windows-latest, pnpm: 9 }
+          - { os: ubuntu-latest, pnpm: latest, dsh: 0.3.0-rc.3 }
+          - { os: windows-latest, pnpm: 9, dsh: latest }
     defaults:
       run:
         # On Windows this is Git Bash, so GNU tar and npm's sh shims come first on PATH, as for CLI users there.
@@ -57,7 +57,7 @@ jobs:
         with:
           node-version: 24
       # DSH installs plugins with pnpm and expects it on PATH; runners have none.
-      - run: npm install -g @deepseek-ai/dsh pnpm@${{ matrix.pnpm }}
+      - run: npm install -g @deepseek-ai/dsh@${{ matrix.dsh }} pnpm@${{ matrix.pnpm }}
       - run: node scripts/check-release.mjs
       - name: Install the packed tarball
         run: |
@@ -65,6 +65,11 @@ jobs:
           echo "TGZ=$tgz" >> "$GITHUB_ENV"
           npm install -g "$tgz"
       - run: dsh-autofit host
+      - name: Verify the packed CLI includes the offline compatibility snapshot
+        run: dsh-autofit compat . --dsh 0.1.7-rc.1,0.2.1-alpha.4,0.4.0-rc.1 --json
+      - name: Verify native rejection and one local repair on the pinned host
+        if: matrix.dsh == '0.3.0-rc.3'
+        run: node scripts/smoke-compat.mjs
       # The package trial-installs itself into a throwaway DSH home; runners ship Chrome, so L2 client runs too.
       - name: Probe the packed tarball
         run: |
