@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { capabilitiesFor, compareVersions } from '../lib/probe/host.js'
+import { consoleDiagnostic } from '../lib/probe/cdp.js'
 import { parseBoot, parseClient, parseInstall, waitingServices } from '../lib/probe/signals.js'
 
 const STACK = '    at new apply (file:///lab/fixtures/bad/index.js:1:33)\n    at Fiber.execute (file:///x/cordis/lib/index.js:1068:24)\n'
@@ -11,6 +12,17 @@ test('L1: native version rejection with requirements (0.2.1+)', () => {
   const r = parseInstall(log, 1)
   assert.equal(r.status, 'incompatible')
   assert.deepEqual(r.requirements, { '@deepseek-ai/dsh-system-prompt': '^0.1.0-rc.6', '@deepseek-ai/dsh-tools': '^0.1.0-rc.6' })
+})
+
+test('L1: normalize 0.1.7 and 0.2.0 peer-only rejections to the requirements field', () => {
+  for (const version of ['0.1.7-rc.1', '0.2.0-rc.2']) {
+    const log = 'dsh: installation rejected: Plugin x@1.0.0 is incompatible with dsh ' + version +
+      ': peerDependencies {"@deepseek-ai/dsh-tools":"^0.1.0-rc.6"}. Running it may cause crashes or data loss. Exact-version exemption: not active.'
+    const result = parseInstall(log, 1)
+    assert.equal(result.status, 'incompatible')
+    assert.deepEqual(result.codes, ['incompatible-version'])
+    assert.deepEqual(result.requirements, { '@deepseek-ai/dsh-tools': '^0.1.0-rc.6' })
+  }
 })
 
 test('L1: blocked build scripts are reported even on success', () => {
@@ -95,6 +107,57 @@ test('L2 client: "<pkg>: failed" boot form is attributed (seen live: dsh-codex-c
   assert.equal(r.clientFailures[0].entry, 'dsh-codex-connect')
 })
 
+// Synthetic examples based on the 0.3.0-rc.3 / 0.4.0-rc.1 activation and startup diagnostics.
+test('L1: a successful dependency installation can still omit the actual DSH layer', () => {
+  const plain = parseInstall('\x1b[33mdsh: warning: @lab/x declares no dsh.bundle — installed as a plain dependency, not a profile layer\x1b[0m\r\n', 0)
+  assert.equal(plain.status, 'error')
+  assert.deepEqual(plain.codes, ['not-bundle'])
+  const platform = parseInstall('dsh: bundle activation rejected: @lab/x: Bundle supports Host platforms darwin; the DSH Host is running linux\ndsh: installed dependencies remain; bundle selection is unchanged.', 1)
+  assert.equal(platform.status, 'error')
+  assert.deepEqual(platform.codes, ['unsupported-platform'])
+})
+
+test('L2 host: grouped required failures preserve package, entry and multiple missing services', () => {
+  const result = parseBoot([
+    'dsh: startup failed: 2 required plugins did not activate',
+    '',
+    'Failed plugins (1):',
+    '  runner (required)',
+    '    Package: @lab/runner',
+    "    failed to import: Error: Cannot find package 'absent'",
+    '        at run (file:///lab/runner.js:1:1)',
+    '',
+    'Plugins waiting for services (2):',
+    '  Plugin             Missing services',
+    '  ui (required)      shell, settingsScope',
+    '  extra              configForms',
+  ].join('\r\n'))
+  assert.equal(result.fatal, true)
+  assert.equal(result.unattributed, false)
+  assert.deepEqual(result.hostFailures.map((f) => [f.entry, f.package, f.codes]), [
+    ['runner', '@lab/runner', ['missing-dependency']],
+    ['ui', null, ['missing-service']],
+    ['extra', null, ['missing-service']],
+  ])
+  assert.deepEqual(waitingServices(result.hostFailures[1].error).map((s) => s.service), ['shell', 'settingsScope'])
+  assert.equal(waitingServices(result.hostFailures[2].error)[0].from, 'settingsScope')
+})
+
+test('L2 client: CDP records optional warnings and required errors, each with its own cause', () => {
+  const warning = 'web boot: warning: 2 entries did not activate\n@lab/ui: pending (waiting for services: shell, settingsScope)\nother: import failed: Failed to fetch dynamically imported module'
+  assert.equal(consoleDiagnostic({ type: 'warning', args: [{ value: 'unrelated' }] }), null)
+  const messages = [
+    consoleDiagnostic({ type: 'warning', args: [{ value: warning }] }),
+    consoleDiagnostic({ type: 'error', args: [{ description: 'Error: web boot: 1 required entry did not activate\ncore (required): failed: Error: bad\nx: failed' }] }),
+  ]
+  assert.deepEqual(parseClient(messages).clientFailures.map((f) => [f.entry, f.codes]), [
+    ['@lab/ui', ['missing-service']],
+    ['other', ['client-asset-404']],
+    ['core', []],
+    ['x', []],
+  ])
+})
+
 test('capabilities follow the measured version matrix', () => {
   assert.ok(compareVersions('0.2.1-rc.2', '0.2.1-rc.10') < 0)
   assert.ok(compareVersions('0.2.1', '0.2.1-rc.5') > 0)
@@ -102,7 +165,13 @@ test('capabilities follow the measured version matrix', () => {
   assert.equal(capabilitiesFor('0.1.2-rc.1').tier, 'basic')
   assert.equal(capabilitiesFor('0.1.5-rc.3').hostFailure, 'fatal')
   assert.equal(capabilitiesFor('0.1.5-rc.3').tier, 'standard')
-  assert.equal(capabilitiesFor('0.2.0-rc.2').nativeCompatGate, false)
+  assert.equal(capabilitiesFor('0.1.7-alpha.2').nativeCompatGate, false)
+  assert.equal(capabilitiesFor('0.1.7-rc.1').versionExemption, true)
+  assert.equal(capabilitiesFor('0.2.0-rc.2').nativeCompatGate, true)
+  assert.equal(capabilitiesFor('0.2.1-alpha.3').gateMode, 'peers')
+  assert.equal(capabilitiesFor('0.2.1-alpha.4').gateMode, 'engines-first')
+  assert.equal(capabilitiesFor('0.4.0-rc.1').entry, 'plugins.tab')
+  assert.equal(capabilitiesFor('1.0.0').gateEvidence, 'unknown')
   assert.equal(capabilitiesFor('0.2.1-rc.2').tier, 'full')
   assert.equal(capabilitiesFor('0.2.2-alpha.3').versionExemption, true)
 })

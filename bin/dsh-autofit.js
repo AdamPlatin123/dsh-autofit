@@ -4,6 +4,7 @@
  *   dsh-autofit probe <spec> [--allow-builds a,b] [--exempt] [--no-browser] [--bin <dsh>] [--keep] [--json]
  *                   [--home <dir> --phase install|boot]   (split: install with network, boot offline)
  *   dsh-autofit fix <spec> [--allow-builds a,b] [--no-browser] [--bin <dsh>] [--json]   trial → repair → re-trial
+ *   dsh-autofit compat [directory|package.json|--profile dir] [--dsh v1,v2] [--node x.y.z] [--json]
  *   dsh-autofit host [--bin <dsh>]
  * Exit codes for probe: 0 pass, 1 fail, 2 incompatible, 3 infra-fail/inconclusive/not-published.
  */
@@ -13,12 +14,46 @@ import { autofix } from '../lib/autofix/index.js'
 const argv = process.argv.slice(2)
 const flag = (name) => argv.includes(`--${name}`)
 const value = (name) => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : undefined }
-const positional = argv.filter((a, i) => !a.startsWith('--') && !['--allow-builds', '--bin', '--home', '--phase', '--out'].includes(argv[i - 1]))
+const positional = argv.filter((a, i) => !a.startsWith('--') && !['--allow-builds', '--bin', '--home', '--phase', '--out', '--dsh', '--node', '--profile'].includes(argv[i - 1]))
 const [cmd, spec] = positional
 
 const ICON = { clean: '✅', failed: '❌', unverified: '◻️', 'not-executed': '◻️', timeout: '⏱', 'infra-fail': '⚠️' }
 
-if (cmd === 'fix' && spec) {
+if (cmd === 'compat') {
+  const { compatibility, profileCompatibility } = await import('../lib/compat.js')
+  const { readFileSync, statSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  try {
+    const dir = spec ?? '.'
+    if (['node','dsh'].some(k => flag(k) && !value(k))) throw Error('Missing version argument')
+    const options = { targets: value('dsh')?.split(',').map(s => s.trim()), node: value('node') }
+    if (positional.length > 2 || (flag('profile') && (!value('profile') || spec || value('profile').startsWith('--'))))
+      throw Error('Use a plugin directory or --profile <directory>')
+    const report = flag('profile') ? profileCompatibility(value('profile'), options)
+      : compatibility(JSON.parse(readFileSync(statSync(dir).isDirectory() ? join(dir, 'package.json') : dir, 'utf8')), options)
+    if (flag('json')) console.log(JSON.stringify(report, null, 2))
+    else if (report.packages) {
+      console.log(`${report.packages.length} packages · Node ${report.node} · static declarations only (not a trial)`)
+      console.log('DSH\tblocked\tnew vs first target\treview')
+      for (const row of report.targets)
+        console.log([row.version, ...[row.blocked, row.newlyBlocked, row.needsReview].map(list => list.join(', ') || '-')].join('\t'))
+      for (const item of report.unresolved) console.log(`unresolved\t${item.name}\t${item.reason}`)
+    } else {
+      console.log(`${report.name ?? dir} · Node ${report.node} · static declarations only (not a trial)`)
+      console.log('DSH\tgate\tstatus\tAutofit slot\tconflicts')
+      for (const row of report.rows) {
+        const conflicts = [...row.nodeChecks,...row.native,...row.additional]
+          .filter(c => c.status !== 'matches').map(c => `${c.name}=${JSON.stringify(c.range)} (${c.status})`)
+        console.log([row.version,row.gate,row.status,row.entry ?? 'unknown',conflicts.join(', ')].join('\t'))
+      }
+    }
+    if (report.targets?.some(t => t.blocked.length) || report.rows?.some(r => r.status.endsWith('-mismatch'))) process.exitCode = 2
+    else if (report.unresolved?.length) process.exitCode = 3
+  } catch (err) {
+    console.error('compat:', err.message)
+    process.exitCode = 64
+  }
+} else if (cmd === 'fix' && spec) {
   const r = await autofix(spec, {
     probe: { bin: value('bin'), allowBuilds: value('allow-builds')?.split(',').filter(Boolean), browser: flag('no-browser') ? false : undefined },
     outDir: value('out'),
@@ -67,6 +102,6 @@ if (cmd === 'fix' && spec) {
   }
   process.exit({ pass: 0, installed: 0, fail: 1, incompatible: 2 }[r.verdict] ?? 3)
 } else {
-  console.error('usage: dsh-autofit probe <spec> [--allow-builds a,b] [--exempt] [--no-browser] [--bin <dsh>] [--keep] [--json]\n       dsh-autofit host [--bin <dsh>]')
+  console.error('usage: dsh-autofit compat [dir|--profile dir] [--dsh v1,v2] [--node x.y.z] [--json]\n       dsh-autofit probe <spec> [--allow-builds a,b] [--exempt] [--no-browser] [--bin <dsh>] [--keep] [--json]\n       dsh-autofit fix <spec> [--allow-builds a,b] [--no-browser] [--bin <dsh>] [--out <dir>] [--json]\n       dsh-autofit host [--bin <dsh>]')
   process.exit(64)
 }

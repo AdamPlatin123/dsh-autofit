@@ -28,6 +28,7 @@
   "exports": {
     ".": "./bundle/index.js",
     "./client": "./bundle/client.js",
+    "./compat": "./lib/compat.js",
     "./probe": "./lib/probe/index.js",
     "./describe": "./lib/describe.js",
     "./radar": "./lib/radar.js",
@@ -40,6 +41,7 @@
     "bin/",
     "lib/",
     "bundle/",
+    "docs/compatibility.md",
     "README.md",
     "LICENSE"
   ],
@@ -59,6 +61,7 @@
     }
   },
   "scripts": {
+    "contracts": "node scripts/dsh-contracts.mjs",
     "build:index": "node scripts/build-index.mjs",
     "check:release": "node scripts/check-release.mjs",
     "prepublishOnly": "node scripts/check-release.mjs --publish && npm test",
