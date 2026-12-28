@@ -165,3 +165,24 @@ test('/sources/presets lists the presets; /sources/set adds one by presetId as a
 function presetsTitle(presets, id) {
   return presets.find((p) => p.id === id).title.en
 }
+
+test('an old refresh cannot discard the newer catalog when a source changes mid-flight', async () => {
+  const added = await call('sources/set', { add: { url: SLOW } })
+  const id = added.body.value.sources.find(s => s.url === SLOW).id
+  await call('catalog', { itemKeys: true })
+  hang = true
+  const refresh = call('sources/refresh', { id })
+  await until(() => hanging.length === 1)
+  const next = 'https://new.test/index.json'
+  await call('sources/set', { id, enabled: false })
+  await call('sources/set', { add: { url: next } })
+  await call('catalog', { itemKeys: true })
+  hang = false
+  for (const reject of hanging.splice(0)) reject(new TypeError('fetch failed'))
+  const result = await refresh
+  assert.equal(result.status, 200)
+  assert.ok(result.body.value.sources.some(s => s.url === next))
+  assert.equal(result.body.value.sources.find(s => s.id === id).enabled, false)
+  await call('catalog', { itemKeys: true })
+  assert.equal(fetched.filter(u => u === next).length, 1)
+})
