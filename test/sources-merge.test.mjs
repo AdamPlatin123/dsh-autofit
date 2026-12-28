@@ -323,6 +323,50 @@ test('paging: offset and limit slice the sorted result, total is unaffected', ()
   assert.equal(queryCatalog(ix, { limit: 1e9 }).limit, 1000)
 })
 
+test('pages share matching rows, but sorting, pagination and returned facet objects stay independent', () => {
+  const ix = sample()
+  const request = { sources: ['who'], limit: 1 }
+  const first = queryCatalog(ix, request)
+  assert.deepEqual(names(first), ['alpha-chart'])
+  first.items.pop()
+  first.facets.categories.ui = 999
+  first.facets.sources.who = 999
+  first.facets.radar.none = 999
+  const next = queryCatalog(ix, { ...request, offset: 1, limit: 2, sort: 'updated' })
+  assert.deepEqual(names(next), ['delta-ui', 'epsilon'])
+  assert.equal(next.total, 3)
+  assert.equal(next.facets.categories.ui, 2)
+  assert.equal(next.facets.sources.who, 3)
+  assert.equal(next.facets.radar.none, 1)
+  request.sources[0] = 'awesome'
+  assert.deepEqual(names(queryCatalog(ix, { ...request, limit: 10 })), ['alpha-chart', 'gamma-tool', 'beta-memory'])
+  assert.equal(queryCatalog(ix, { sources: [] }).total, 0)
+  assert.equal(queryCatalog(ix, {}).total, 5)
+})
+
+test('installed and legacy predicates never use or populate a shared match cache', () => {
+  const ix = sample()
+  const visible = new Set(['gamma-tool'])
+  const predicate = item => visible.has(item.name)
+  assert.equal(queryCatalog(ix).total, 5)
+  assert.deepEqual(names(queryCatalog(ix, { predicate })), ['gamma-tool'])
+  visible.clear()
+  assert.equal(queryCatalog(ix, { predicate }).total, 0)
+  assert.equal(queryCatalog(ix).total, 5)
+  const fresh = buildIndex(ix.items.slice(0, 2))
+  assert.equal(queryCatalog(fresh).total, 2)
+})
+
+test('numeric ties and unknown values preserve lowercase name order and original order within each name', () => {
+  const items = ['z', 'b', 'B', 'a', 'y', 'd'].map((name, i) => ({
+    name, offers: [], stars: i < 4 ? 1 : null, updatedAt: i < 4 ? 10 : null,
+  }))
+  const ix = buildIndex(items)
+  for (const sort of ['stars', 'updated']) {
+    assert.deepEqual(names(queryCatalog(ix, { sort })), ['a', 'b', 'B', 'z', 'd', 'y'])
+  }
+})
+
 test('queryCatalog validates its options', () => {
   const ix = sample()
   assert.throws(() => queryCatalog({}, {}), TypeError)
