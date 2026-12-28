@@ -81,3 +81,44 @@ test('local specs are recognised as paths, registry names are not', async () => 
   assert.equal(localPath('dsh-pocket@2.12.0'), null)
   assert.equal(localPath('@scope/name'), null)
 })
+
+test('run_trial refuses no-op and duplicate edits; a subsequent write invalidates the earlier pass', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'autofit-agent-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(path.join(dir, 'index.js'), 'export const a = 0\n')
+  const write = (n) => ['write_file', { path: 'index.js', content: 'export const a = ' + n + '\n' }]
+  const run = ['run_trial', {}]
+  const llm = fakeLlm([[run, write(1), run, run, write(2), ['finish', { summary: 'passed' }], run]])
+  const events = []
+  let trials = 0
+  const r = await repairWithAgent({
+    dir, spec: 'x', initial: { verdict: 'fail' }, llm, model: { provider: 'p', model: 'm' },
+    trial: async () => { trials++; return { verdict: 'pass' } }, onEvent: (e) => events.push(e),
+  })
+  assert.equal(trials, 1)
+  assert.equal(events.filter((e) => e.type === 'trial-refused').length, 2)
+  assert.equal(r.passed, false)
+  assert.equal(r.lastTrial, null)
+  assert.match(r.summary, /^No passing trial/)
+})
+
+test('the agent cannot waive version checks even if its caller supplies no custom guard', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'autofit-agent-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const manifest = { name: 'x', engines: { dsh: '>=0.4.0' } }
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify(manifest))
+  const llm = fakeLlm([[
+    ['replace_in_file', { path: 'package.json', old_text: '>=0.4.0', new_text: '>=0.4.0 || ^0.3.0' }],
+    ['run_trial', {}], ['finish', { summary: 'changed' }],
+  ]])
+  let calls = 0
+  const events = []
+  const r = await repairWithAgent({
+    dir, spec: 'x', initial: { verdict: 'fail' }, llm, model: { provider: 'p' }, onEvent: (e) => events.push(e),
+    trial: async () => { calls++; return { verdict: 'pass' } },
+  })
+  assert.equal(r.passed, false)
+  assert.equal(calls, 0)
+  assert.ok(events.some((e) => e.type === 'trial-refused' && e.reasons.some((s) => s.includes('"engines"'))))
+  assert.doesNotMatch(llm.requests[0].system, /widen the range/)
+})

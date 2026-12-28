@@ -1,11 +1,11 @@
 // Guardrails on repairs: what the agent may change, how its edits are recorded, and rules that stay on target.
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { repairWithAgent } from '../lib/autofix/agent.js'
-import { agentChanges, review, snapshot, unifiedDiff } from '../lib/autofix/guard.js'
+import { agentChanges, inside, review, snapshot, unifiedDiff, writeTarget } from '../lib/autofix/guard.js'
 import { pack, provenance } from '../lib/autofix/index.js'
 import { fixSchemaAdditionalProperties, fixServiceRenames, widenRequirements } from '../lib/autofix/rules.js'
 
@@ -57,8 +57,11 @@ test('package identity, dependencies, scripts and the bundle patch are off limit
     ['scripts', (d) => editPkg(d, (p) => { p.scripts = { postinstall: 'node x.js' } }), /"scripts" may not be changed/],
     ['dsh.bundle', (d) => editPkg(d, (p) => { p.dsh.bundle.patch = './other.yml' }), /"dsh\.bundle" may not be changed/],
     ['patch file', (d) => edit(d, 'cordis.patch.yml', (t) => `${t}- disable: [web-ui]\n`), /bundle patch/],
-    ['peer narrowed', (d) => editPkg(d, (p) => { p.peerDependencies['@deepseek-ai/dsh-tools'] = '^0.2.1' }), /keep the original range/],
-    ['peer removed', (d) => editPkg(d, (p) => { delete p.peerDependencies['@deepseek-ai/dsh-tools'] }), /was removed/],
+    ['peer narrowed', (d) => editPkg(d, (p) => { p.peerDependencies['@deepseek-ai/dsh-tools'] = '^0.2.1' }), /"peerDependencies" may not be changed/],
+    ['peer removed', (d) => editPkg(d, (p) => { delete p.peerDependencies['@deepseek-ai/dsh-tools'] }), /"peerDependencies" may not be changed/],
+    ['engine changed', (d) => editPkg(d, (p) => { p.engines = { dsh: '*' } }), /"engines" may not be changed/],
+    ['peer made optional', (d) => editPkg(d, (p) => { p.peerDependenciesMeta = { '@deepseek-ai/dsh-tools': { optional: true } } }), /"peerDependenciesMeta" may not be changed/],
+    ['version changed', (d) => editPkg(d, (p) => { p.version = '9.9.9' }), /"version" may not be changed/],
     ['registration dropped', (d) => edit(d, 'index.js', (t) => t.replace("  ctx.connection.fetch.register({ path: '/api/target/echo' })\n", '')), /register\(\.\.\.\) call\(s\) removed/],
     ['file emptied', (d) => edit(d, 'index.js', () => ''), /emptied/],
     ['invalid manifest', (d) => edit(d, 'package.json', (t) => t.slice(0, -2)), /no longer valid JSON/],
@@ -71,12 +74,12 @@ test('package identity, dependencies, scripts and the bundle patch are off limit
   }
 })
 
-test('widening a peer the way the rules do is allowed', () => {
+test('preserving the old range as a substring is still an unauthorized widening', () => {
   const dir = plugin()
   const before = snapshot(dir)
   editPkg(dir, (p) => { p.peerDependencies['@deepseek-ai/dsh-tools'] = '^0.1.0 || ^0.2.1-rc.2' })
   const r = review(before, dir)
-  assert.deepEqual(r.violations, [])
+  assert.match(r.violations[0], /"peerDependencies" may not be changed/)
   assert.equal(r.files[0].file, 'package.json')
   rmSync(dir, { recursive: true })
 })
@@ -89,6 +92,20 @@ test('edits beyond the size budget are refused', () => {
   for (let i = 0; i < 9; i++) writeFileSync(path.join(dir, `f${i}.js`), 'x\n')
   assert.ok(review(before, dir, { files: 8, lines: 10_000 }).violations.some((v) => /files changed/.test(v)))
   rmSync(dir, { recursive: true })
+})
+
+test('agent writes cannot escape the audited files through ignored paths, links or oversized edits', (t) => {
+  const dir = plugin()
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  for (const rel of ['node_modules/hidden.js', './.git/hidden', 'autofit.diff', 'd/'.repeat(13) + 'index.js']) {
+    assert.throws(() => writeTarget(dir, rel, 'x'), /auditable/)
+  }
+  assert.throws(() => writeTarget(dir, 'index.js', 'x'.repeat(2_000_001)), /auditable/)
+  if (process.platform !== 'win32') {
+    symlinkSync('index.js', path.join(dir, 'linked.js'))
+    assert.throws(() => inside(dir, 'linked.js'), /links/)
+    assert.equal(snapshot(dir).has('linked.js'), false)
+  }
 })
 
 test('unified diff: separate hunks, line numbers, added file', () => {
@@ -193,7 +210,7 @@ test('rules: a requirement that is a plain dependency is not widened', () => {
   const c = widenRequirements(dir, { host: { version: '0.2.2-rc.1' }, layers: { L1: { requirements: { 'some-lib': '^1.0.0', '@deepseek-ai/dsh-tools': '^0.1.0' } } } })
   const pkg = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'))
   assert.equal(pkg.dependencies['some-lib'], '^1.0.0')
-  assert.equal(pkg.peerDependencies['@deepseek-ai/dsh-tools'], '^0.1.0 || ^0.2.2-rc.1')
-  assert.deepEqual(c.map((x) => x.rule), ['widen-peer'])
+  assert.equal(pkg.peerDependencies['@deepseek-ai/dsh-tools'], '^0.1.0')
+  assert.deepEqual(c, [])
   rmSync(dir, { recursive: true })
 })
