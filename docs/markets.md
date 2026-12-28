@@ -22,11 +22,11 @@
 | 5 | [dsh-plugin-index](https://github.com/polang233/dsh-plugin-index) | 478 | `dshopen` | format 1 |
 | 6 | [1024Store](https://github.com/imsai-sh/awesome-deepseek-harness-plugins) | 441 | `store1024-registry` | 公开快照至多 500 项 |
 | 7 | [dshfind](https://github.com/hikariming/dshfind) | 432 | `dshfind` | format 1 |
-| 8 | [dsh-go-market](https://github.com/ccch1mneyyy/dsh-go-market) | 374 | `ccch1mneyyy` | format 1 |
+| 8 | [dsh-go-market](https://github.com/ccch1mneyyy/dsh-go-market) | 374 | `ccch1mneyyy` | format 1，保留显式公共 npm 来源 |
 | 9 | [dsh-market](https://github.com/2BingLing/dsh-market) | 242 | `bingling-market` | 精简目录 |
 | 10 | [DSH-Plugins-Marketplace](https://github.com/bradeGithub/DSH-Plugins-Marketplace) | 212 | `brade-registry` | 仅接受有对应扫描记录和 npm 版本证据的插件 |
 
-新增市场在本轮仅抽样核对索引结构，测试使用精简样本。可读条目数、宿主允许的版本数、逐包实装通过数是三个不同的指标。星数不参与信任或安装判断。
+本地用小样本核对新增市场，PR 的 Market watch 任务读取完整的公开索引。显式公共 npm 源只在用户选定可信条目后查询版本元数据。包名、版本、归档地址或原生市场安装目标不一致都会停止。当前不支持第三方私有 registry 和通过公共归档修复原包。可读条目数、宿主允许的版本数、逐包实装通过数是三个不同的指标。星数不参与信任或安装判断。
 
 ## 动态更新
 

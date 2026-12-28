@@ -161,7 +161,7 @@ test('loadSource: fresh load writes the cache; a 304 reuses it', async () => {
     assert.ok(first.offerings.length >= 5)
     assert.ok(first.offerings.every((o) => o.sourceId === 'who'))
     const cache = JSON.parse(readFileSync(path.join(dataDir, 'sources-cache', 'who.json'), 'utf8'))
-    assert.equal(cache.v, 3)
+    assert.equal(cache.v, 4)
     assert.equal(cache.offerings.length, first.offerings.length)
 
     const second = await loadSource(source, { dataDir, now: () => NOW() + 1000, hostVersion: '0.2.1-rc.2' })

@@ -25,15 +25,16 @@ function temp(t) {
   return home
 }
 
-async function harness(t, market, register = apply) {
+async function harness(t, market, register = apply, respond) {
   const home = temp(t)
   const data = path.join(home, 'autofit')
   await saveSourceConfig(data, (await loadSourceConfig(data)).map(s => ({ ...s, enabled: false })))
   const routes = new Map()
   const fetches = []
   const previous = globalThis.fetch
-  globalThis.fetch = async url => {
+  globalThis.fetch = async (url, init) => {
     fetches.push(url)
+    if (respond) return respond(url, init)
     throw Error('Unexpected direct request')
   }
   t.after(() => { globalThis.fetch = previous })
@@ -243,16 +244,17 @@ test('a trusted alternative offer is allowed only for the exact spec and active 
 })
 
 // Import a separate Host instance whose pnpm/DSH entry points cannot execute, even on a successful job.
-async function offlineHost(registerHooks) {
-  const entry = new URL('../bundle/index.js?intent-test', import.meta.url).href
+async function offlineHost(registerHooks, scenario = 'intent-test') {
+  const entry = new URL('../bundle/index.js?' + scenario, import.meta.url).href
   const stubs = new Map([
     ['../lib/probe/index.js', 'export function probe(){ throw new Error("Unexpected probe") }'],
     ['../lib/autofix/index.js', `
       export const autofix = () => { throw new Error("Unexpected fix") }
       export const testedSpec = () => null
-      export const autofitPipeline = async (spec, opts) => ({
-        outcome: "pass", install: spec, needsApproval: opts.probe.allowBuilds,
-      })
+      export const autofitPipeline = async (spec, opts) => {
+        opts.onEvent({ type: "offline-trial", spec, expected: opts.probe.expected })
+        return { outcome: "pass", install: spec, needsApproval: opts.probe.allowBuilds }
+      }
     `],
   ])
   const hooks = registerHooks({
@@ -333,4 +335,88 @@ test('market hand-offs use one exact, current, trusted, compatible offer and nev
   assert.equal((await call('job/claim', { id: job.id })).value.claimed, false)
   assert.equal(searches, 2)
   assert.deepEqual(fetches, [])
+})
+
+test('native public npm offers pin the trial and claim to one verified tarball, including scoped packages', async t => {
+  const { registerHooks } = await import('node:module')
+  if (!registerHooks) return t.skip('Node 22.15+ required for synchronous offline module hooks')
+  const registry = 'https://registry.npmjs.org/'
+  const version = '1.2.3'
+  const metadata = name => registry + encodeURIComponent(name) + '/' + version
+  const tarball = name => registry + name + '/-/' + name.split('/').at(-1) + '-' + version + '.tgz'
+  function entry(name) {
+    const result = listed(name, version)
+    const pin = result.versions[0]
+    if (name !== 'install-only') pin.source.registry = registry
+    if (name !== 'source-only') pin.install.registry = registry
+    if (name === 'wrong-registry') pin.install.registry = 'https://mirror.example/'
+    return result
+  }
+  const invalid = ['bad-name', 'bad-version', 'wrong-path', 'foreign-host', 'extra-query', 'redirect']
+  const allowed = ['demo', '@scope/tool', ...invalid]
+  const entries = [...allowed, 'source-only', 'install-only', 'wrong-registry'].map(entry)
+  let removed = false
+  const { call, fetches } = await harness(t, {
+    listIndexes: () => [{ url: HTTP }],
+    search: url => page(url, entries),
+    entry: (url, name) => removed ? listed(name, version) : entry(name),
+  }, await offlineHost(registerHooks, 'pinned-registry-test'), (url, init) => {
+    const name = allowed.find(n => metadata(n) === url)
+    if (!name || !['manual', 'error'].includes(init.redirect)) throw Error('Unexpected registry request')
+    const doc = { name, version, dist: { tarball: tarball(name) } }
+    if (name === 'bad-name') doc.name = 'another'
+    if (name === 'bad-version') doc.version = '1.2.4'
+    if (name === 'wrong-path') doc.dist.tarball = tarball('another')
+    if (name === 'foreign-host') doc.dist.tarball = tarball(name).replace(registry, 'https://mirror.example/')
+    if (name === 'extra-query') doc.dist.tarball += '?download=1'
+    if (name === 'redirect') return Response.redirect('https://mirror.example/')
+    return Response.json(doc)
+  })
+  const catalog = (await call('catalog', { itemKeys: true })).value
+  assert.deepEqual(catalog.items.map(i => i.name).sort(), [...allowed].sort())
+  const sourceId = catalog.sourceStatus.find(s => s.kind === 'host-market').id
+  const start = name => {
+    const wire = catalog.items.find(i => i.name === name)
+    assert.equal(wire.spec, name + '@' + version)
+    assert.deepEqual(wire.install, { kind: 'npm', registry, pinned: true, repairable: false })
+    return call('job/start', { key: wire.key, sourceId, spec: wire.spec })
+  }
+  assert.equal((await start('demo')).error.code, 'autofit/untrusted-source')
+  assert.deepEqual(fetches, [])
+  assert.equal((await call('sources/set', { id: sourceId, trust: 'trusted' })).ok, true)
+
+  async function run(name) {
+    const response = await start(name)
+    assert.equal(response.ok, true, name)
+    const { id } = response.value
+    await new Promise(resolve => setImmediate(resolve))
+    const { value: job } = await call('job/poll', { id })
+    assert.equal(fetches.at(-1), metadata(name))
+    return { job, trial: job.events.find(e => e.type === 'offline-trial') }
+  }
+  let pending
+  for (const name of ['demo', '@scope/tool']) {
+    const { job, trial } = await run(name)
+    assert.equal(job.status, 'ready', job.result?.reason)
+    assert.equal(trial.spec, tarball(name))
+    assert.deepEqual(trial.expected, { name, version })
+    assert.equal(job.result.install, tarball(name))
+    if (name === 'demo') {
+      const result = (await call('job/claim', { id: job.id })).value
+      assert.equal(result.claimed, true)
+      assert.equal(result.job.result.install, tarball(name))
+    } else pending = job.id
+  }
+  for (const name of invalid) {
+    const { job, trial } = await run(name)
+    assert.equal(job.status, 'failed', name)
+    assert.equal(trial, undefined, name)
+    assert.equal((await call('job/claim', { id: job.id })).value.claimed, false)
+  }
+  // The visible name@version stays identical, but the live market no longer specifies public npm.
+  removed = true
+  const rejected = (await call('job/claim', { id: pending })).value
+  assert.equal(rejected.claimed, false)
+  assert.equal(rejected.job.status, 'failed')
+  assert.deepEqual(fetches, allowed.map(metadata))
 })

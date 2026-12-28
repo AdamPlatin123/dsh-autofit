@@ -164,7 +164,7 @@ npx dsh-autofit fix <插件 spec> [--allow-builds node-pty] [--json]
 **读成什么样：**
 - format 1 的每个版本按 DSH 自己的规则（`marketInstallTarget`）得出安装标识：npm 来源是 `名字@版本`，git 来源是 `git+https://…/仓库.git#<40 位 commit>`，有子目录时再加 `&path:/<目录>`。不会把 git 来源的插件写成 `名字@版本`（那可能装到 npm 上同名的另一个包）。
 - 条目属于哪个 GitHub 仓库，看的是实际安装的东西：git 来源取 git 地址（和 `path`），不取条目自己声明的 `repository`；dsh-plugin-shop 的 tarball 只有放在该仓库下（`github.com/<owner>/<repo>/…`）时才算这个仓库。这样一个条目不能借用别的仓库的雷达判定、星数和卡片。
-- 显式指定 npm registry（`source.registry`）的版本不收录：试装、修复和安装都只会从你当前的 npm 源取同名包，可能是另一个包。
+- 对明确指定 `https://registry.npmjs.org/` 的 format 1 版本，确认信任后才向该站核对精确版本、名称和归档地址。试装及安装使用同一个公共归档地址，避免被本地同名包替换。此路径不执行自动修复。
 - 版本选择：在当前 DSH 版本满足 `engines.dsh` 的版本里取最新的正式版（DSH 是预发布版时按 npm 的 `includePrerelease` 判断）；没有兼容版本时仅供浏览。原生市场提供选择结果时，遵守该来源的兼容结论。
 - dsh-plugin-shop（schemaVersion 5）先读指针文件，再下载数据文件并核对 sha256，对不上就不用。
 - 雷达收录的仓库装的是默认分支的最新代码（`github:<owner>/<repo>`），版本不固定。
@@ -182,7 +182,7 @@ npx dsh-autofit fix <插件 spec> [--allow-builds node-pty] [--json]
 - 旧客户端（0.4.0）按名字区分卡片、发起安装时只发 `{ spec }`，Host 无法替它做上面的信任检查。所以目录请求不带 `itemKeys: true` 时，按旧客户端处理：每个名字只返回一个条目（优先 `n:` 条目，再按来源优先级），并且不返回选中报价来自 browse 来源的条目。本版本的客户端会带 `itemKeys: true`。
 - 目录卡片和 `autofit:` 请求在发起试装、排队执行和领取安装任务时核对来源、条目与版本。自行输入普通 spec 不引用目录来源。信任也不是安全沙箱：任何插件装上后都会在本机执行代码，试装同样如此（见上文 probe 的隔离说明）。
 - **能修复的只有 npm 包和本地文件。** git、GitHub、远程 tarball 来源只做试装：试装通过就照原 spec 安装；不通过时任务以 `not-repairable` 结束，不进入规则修复和 agent。卡片上标「Git 来源只能试装」；装默认分支最新代码的条目标「版本不固定」，试装结果不代表以后再装的版本。
-- 目前不支持来源显式指定 npm registry：这类版本不进目录（见上文「读成什么样」）。
+- 其他显式 npm 源暂不支持，此类版本不进目录。未指定源时沿用当前配置。
 
 接口（都是 POST + JSON，仅本机所有者可调用）：
 

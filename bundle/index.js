@@ -31,6 +31,7 @@ import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { claimInstall, expireClaim } from '../lib/jobs.js'
+import { publicNpmArchive } from '../lib/sources/npm-archive.js'
 import { parseMarketIntent } from '../lib/market-button.js'
 import { autofix, autofitPipeline, testedSpec } from '../lib/autofix/index.js'
 import { randomUUID } from 'node:crypto'
@@ -351,7 +352,7 @@ export function apply(ctx) {
       const market = source?.kind === 'host-market' ? marketScope?.pluginMarket : null
       if (typeof market?.entry !== 'function') return gate
       const state = catalog.states.get(input.sourceId)
-      const ok = await hostOfferMatches(source, market, gate.name, input.spec, hostVersion() ?? undefined).catch(() => false)
+      const ok = await hostOfferMatches(source, market, gate.name, input.spec, hostVersion() ?? undefined, gate.registry).catch(() => false)
       if (generation !== catalog.configGen) return stale
       if (!ok) {
         if (state === catalog.states.get(input.sourceId)) {
@@ -392,7 +393,7 @@ export function apply(ctx) {
   }
 
   function startJob(ctx, spec, allowBuilds, origin = {}) {
-    const job = { id: randomUUID(), spec, key: origin.key ?? null, sourceId: origin.sourceId ?? null, status: 'queued', createdAt: new Date().toISOString(), events: [], firstEvent: 0, permissions: [...new Set(allowBuilds)].sort().join(','), result: null, controller: new AbortController() }
+    const job = { id: randomUUID(), spec, registry: origin.registry ?? null, key: origin.key ?? null, sourceId: origin.sourceId ?? null, status: 'queued', createdAt: new Date().toISOString(), events: [], firstEvent: 0, permissions: [...new Set(allowBuilds)].sort().join(','), result: null, controller: new AbortController() }
     const push = (e) => { job.events.push({ at: Date.now(), ...e }); if (job.events.length > 600) job.firstEvent += job.events.splice(0, job.events.length - 600).length }
     jobs.set(job.id, job)
     for (const [id, j] of jobs) if (jobs.size > 20 && ['installed', 'failed', 'cancelled'].includes(j.status)) jobs.delete(id)
@@ -405,16 +406,22 @@ export function apply(ctx) {
       try { model = ctx.get('agentDefaultModel')?.currentSelection() ?? null } catch { /* no default model */ }
       try {
         let out
+        let trial = { spec }
         do {
           while (running && !job.controller.signal.aborted) await running.catch(() => {})
           if (job.controller.signal.aborted) { job.status = 'cancelled'; return }
           if (job.sourceId) {
             const gate = await catalogJobGate(job, { verifyEntry: false })
             if (!gate.ok) throw new Error(gate.message)
+            if (job.registry && !trial.expected) {
+              trial = await publicNpmArchive(spec, job.registry)
+              const latest = await catalogJobGate(job, { verifyEntry: false })
+              if (!latest.ok) throw new Error(latest.message)
+            }
             if (job.controller.signal.aborted) { job.status = 'cancelled'; return }
           }
-          out = await exclusive(() => autofitPipeline(spec, {
-            probe: { bin: dshLauncher(), env: trialEnv(), pnpm: where.packageManager, allowBuilds },
+          out = await exclusive(() => autofitPipeline(trial.spec, {
+            probe: { expected: trial.expected, bin: dshLauncher(), env: trialEnv(), pnpm: where.packageManager, allowBuilds },
             llm, model, outDir: path.join(dataDir(), 'patched'), onEvent: push, signal: job.controller.signal,
           }))
         } while (out.busy && !job.controller.signal.aborted)
@@ -739,13 +746,14 @@ export function apply(ctx) {
       if (input.error) return input.error
       if (input.sourceId !== null || input.key !== null) {
         const gate = await catalogJobGate(input)
+        input.registry = gate.registry ?? null
         if (!gate.ok) return json(failure(gate.code, gate.message, { sourceId: text(input.sourceId, 100) }), gate.status)
       }
       const permissions = [...new Set(input.allowBuilds)].sort().join(',')
       for (const job of jobs.values()) expireClaim(job)
       const live = [...jobs.values()].find((j) => j.spec === input.spec && j.permissions === permissions &&
-        j.sourceId === input.sourceId && j.key === input.key && ['queued', 'running', 'ready', 'review', 'installing'].includes(j.status))
-      return json({ ok: true, value: jobView(live ?? startJob(ctx, input.spec, input.allowBuilds, { key: text(input.key, 600), sourceId: input.sourceId })) })
+        j.sourceId === input.sourceId && j.key === input.key && j.registry === (input.registry ?? null) && ['queued', 'running', 'ready', 'review', 'installing'].includes(j.status))
+      return json({ ok: true, value: jobView(live ?? startJob(ctx, input.spec, input.allowBuilds, { registry: input.registry, key: text(input.key, 600), sourceId: input.sourceId })) })
     },
   })
   reg({

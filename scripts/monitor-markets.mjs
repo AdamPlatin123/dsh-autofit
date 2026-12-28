@@ -15,7 +15,7 @@ function summarize(offerings, meta, old) {
   let latest = offerings[0]
   const pairs = offerings.map(item => {
     if ((item.publishedAt ?? 0) > (latest.publishedAt ?? 0)) latest = item
-    const pair = JSON.stringify([item.name, item.version, item.install?.spec])
+    const pair = JSON.stringify([item.name, item.version, item.install?.spec, item.install?.registry])
     const fingerprint = hash(pair).slice(0, 24)
     fingerprints.push(fingerprint)
     if (baseline.size && !baseline.has(fingerprint) && changes.length < 3)

@@ -1508,6 +1508,7 @@ window.__ModuleLoader__.load({
       const out = []
       const chosen = sources && sources.get(it.chosenSource)
       if (it.chosenSource) out.push(h('span', { key: 'src', className: 'dsh-autofit-chip', title: chosen && chosen.url || it.chosenSource }, chosen ? sourceName(chosen) : it.chosenSource))
+      if (it.install && it.install.registry) out.push(h('span', { key: 'npmjs', className: 'dsh-autofit-chip' }, 'registry.npmjs.org · ' + t('hintTarballTrialOnly')))
       const kind = it.install && it.install.kind
       if (kind && kind !== 'npm') out.push(h('span', { key: 'kind', className: 'dsh-autofit-chip' }, t(kind === 'tarball' ? 'hintTarballTrialOnly' : 'hintTrialOnly')))
       if (it.install && it.install.pinned === false) out.push(h('span', { key: 'pin', className: 'dsh-autofit-chip' }, t('hintUnpinned')))
