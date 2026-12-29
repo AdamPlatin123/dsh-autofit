@@ -23,6 +23,8 @@ test('repairableSpec truth table', () => {
     'https://registry.npmjs.org/x/-/x-1.0.0.tgz',
     'https://codeload.github.com/o/r/tar.gz/abc',
     'pkg@github:o/r',
+    'pkg@https://example.invalid/plugin.tgz',
+    '@org/pkg@npm:other.tgz',
   ]) {
     assert.equal(repairableSpec(spec), false, spec)
   }
@@ -32,6 +34,7 @@ test('localPath never treats a URL as a local file', () => {
   assert.equal(localPath('https://h/x.tgz'), null)
   assert.equal(localPath('git+https://github.com/o/r.git'), null)
   assert.equal(localPath('file:x.tgz'), 'x.tgz')
+  assert.equal(localPath('file:fixture'), 'fixture')
   assert.equal(localPath('C:\\x.tgz'), 'C:\\x.tgz')
   assert.equal(localPath('dsh-foo'), null)
 })
@@ -55,6 +58,15 @@ test('autofitPipeline: a passing git spec still installs the original spec', asy
   const r = await autofitPipeline('github:o/r', { probeFn: trialOf('pass') })
   assert.equal(r.outcome, 'pass')
   assert.equal(r.install, 'github:o/r')
+})
+
+test('a relative path resolved by probe() is still the intended plugin', async () => {
+  const path = await import('node:path')
+  const spec = 'file:fixture'
+  const probeFn = async () => ({ verdict: 'pass', spec: 'file:' + path.resolve('fixture'), layers: {} })
+  const r = await autofitPipeline(spec, { probeFn })
+  assert.equal(r.outcome, 'pass')
+  assert.equal(r.install, spec)
 })
 
 test('autofix: a failing git spec reports notRepairable with the trial verdict', async () => {

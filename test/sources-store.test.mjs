@@ -161,7 +161,7 @@ test('loadSource: fresh load writes the cache; a 304 reuses it', async () => {
     assert.ok(first.offerings.length >= 5)
     assert.ok(first.offerings.every((o) => o.sourceId === 'who'))
     const cache = JSON.parse(readFileSync(path.join(dataDir, 'sources-cache', 'who.json'), 'utf8'))
-    assert.equal(cache.v, 2)
+    assert.equal(cache.v, 5)
     assert.equal(cache.offerings.length, first.offerings.length)
 
     const second = await loadSource(source, { dataDir, now: () => NOW() + 1000, hostVersion: '0.2.1-rc.2' })
@@ -170,6 +170,10 @@ test('loadSource: fresh load writes the cache; a 304 reuses it', async () => {
     assert.equal(second.meta.okAt, NOW() + 1000)
     assert.deepEqual(second.offerings, first.offerings)
     assert.deepEqual(second.meta.categories, first.meta.categories)
+
+    writeFileSync(path.join(dataDir, 'sources-cache', 'who.json'), JSON.stringify({ ...cache, v: 2 }))
+    await loadSource(source, { dataDir, now: NOW, hostVersion: '0.2.1-rc.2' })
+    assert.equal(hits.at(-1).inm, null, 'old market caches lack the blocked-version marker')
 
     await loadSource(source, { dataDir, now: NOW, hostVersion: '0.1.5' })
     assert.equal(hits.at(-1).inm, null, 'a cache built for another host version is not revalidated')
@@ -259,6 +263,41 @@ test('loadSource: dsh-plugin-shop pointer → data, sha256 checked, unchanged da
     rmSync(dataDir, { recursive: true, force: true })
   }
 })
+
+for (const format of ['shop-data', 'shop-pointer']) {
+  test(`loadSource: ${format} applies host compatibility to fresh and cached offers without a second data download`, async t => {
+    const dataDir = tmp()
+    t.after(() => rmSync(dataDir, { recursive: true, force: true }))
+    const pointer = JSON.stringify({ schemaVersion: 5, plugins: { url: 'data', sha256: sha256(SHOP) } })
+    const direct = format === 'shop-data'
+    reset({ '/shop': json(direct ? SHOP : pointer, { etag: '"shop"' }), '/data': json(SHOP) })
+    const source = { id: 'shop', kind: 'user-index', urls: [base + '/shop'] }
+    const opts = { dataDir, hostVersion: '0.2.1-rc.2', now: NOW }
+    const fresh = await loadSource(source, opts)
+    assert.equal(fresh.meta.format, format)
+    const file = path.join(dataDir, 'sources-cache', 'shop.json')
+    const old = JSON.parse(readFileSync(file, 'utf8'))
+    // Earlier releases stored the ranges without evaluating them.
+    for (const o of old.offerings) delete o.compatible
+    writeFileSync(file, JSON.stringify(old))
+    let preview
+    const cached = await loadSource(source, { ...opts, onCache: r => { preview = r.offerings } })
+    assert.equal(cached.meta.state, 'ok')
+    assert.equal(cached.offerings, preview)
+    assert.equal(hits.at(-1).inm, '"shop"')
+    assert.deepEqual(hits.map(h => h.url), direct ? ['/shop', '/shop'] : ['/shop', '/data', '/shop'])
+    for (const result of [fresh, cached]) {
+      assert.equal(result.offerings[1].compatible, undefined)
+      assert.equal(result.offerings[3].compatible, false)
+    }
+    if (!direct) {
+      reset({ '/shop': json(pointer) })
+      const reused = await loadSource(source, opts)
+      assert.deepEqual(hits.map(h => h.url), ['/shop'])
+      assert.equal(reused.offerings[3].compatible, false)
+    }
+  })
+}
 
 test('loadSource: radar repos and the radar overlay', async () => {
   const dataDir = tmp()
@@ -388,7 +427,7 @@ test('source changes: add, trust, priority, enable, remove, save and load round 
     let sources = await loadSourceConfig(dataDir, { hostMarkets: ['https://market.example/index.json', 'ftp://x', 'https://market.example/index.json#a'] })
     const host = sources.find((s) => s.kind === 'host-market')
     assert.equal(sources.filter((s) => s.kind === 'host-market').length, 1, 'invalid and duplicate host URLs dropped')
-    assert.equal(host.trust, 'host')
+    assert.equal(host.trust, 'browse')
     assert.equal(host.priority, 20)
     assert.match(host.id, /^host-[0-9a-f]{10}$/)
 
@@ -449,7 +488,7 @@ test('applySourceChange: every validation error code', async () => {
   assert.equal(code({ add: { url: 'https://b.example/i.json', title: 5 } }), 'invalid')
   assert.equal(code({ add: 'https://b.example/i.json' }), 'invalid')
   assert.equal(code({ id: 'awesome', trust: 'browse' }), 'invalid', 'builtin trust is fixed')
-  assert.equal(code({ id: host, trust: 'trusted' }), 'invalid', 'host trust is fixed')
+  assert.equal(code({ id: host, trust: 'trusted' }), 'accepted', 'a configured DSH source requires explicit trust')
   assert.equal(code({ id: 'npm', trust: 'host' }), 'invalid')
   assert.equal(code({ id: 'npm', priority: 1.5 }), 'invalid')
   assert.equal(code({ id: 'npm', priority: -1 }), 'invalid')
@@ -552,4 +591,34 @@ test('fetchOptionsFor: user indexes refuse redirects and get the long body timeo
   assert.deepEqual(fetchOptionsFor({ kind: 'user-index' }, {}), { fetch: undefined, redirect: 'error', timeoutMs: USER_INDEX_TIMEOUT_MS })
   assert.equal(fetchOptionsFor({ kind: 'user-index' }, { timeoutMs: 500 }).timeoutMs, 500, 'an explicit timeout wins')
   assert.deepEqual(fetchOptionsFor({ kind: 'builtin-index' }, {}), { fetch: undefined, redirect: 'follow' })
+})
+
+test('resident indexes and Radar use their own conditional validators with no body rewrite', async t => {
+  const dataDir = tmp()
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }))
+  for (const [kind, body, key] of [['user-index', FORMAT1, 'offerings'], ['radar-overlay', RADAR, 'radar']]) {
+    const source = { id: 'fast-' + kind, kind, urls: [base + '/live'] }
+    reset({ '/live': json(body, { etag: '"body"' }) })
+    const first = await loadSource(source, { dataDir, now: NOW })
+    const file = path.join(dataDir, 'sources-cache', source.id + '.json')
+    const raw = readFileSync(file, 'utf8')
+    let fromDisk
+    const second = await loadSource(source, { dataDir, now: () => NOW() + 1, onCache: stale => { fromDisk = stale[key] } })
+    assert.equal(second[key], fromDisk)
+    assert.equal(readFileSync(file, 'utf8'), raw)
+    const previous = { id: source.id, kind, ...second }
+    rmSync(file)
+    const third = await loadSource(source, { dataDir, previous, now: () => NOW() + 2 })
+    assert.equal(hits.at(-1).inm, '"body"')
+    assert.equal(third[key], fromDisk, 'same resident snapshot')
+    assert.equal(third.meta.okAt, NOW() + 2)
+    assert.equal(existsSync(file), false)
+    const changed = await loadSource({ ...source, id: 'another-' + kind }, { dataDir, previous })
+    assert.equal(hits.at(-1).inm, null, 'different source cannot reuse a validator')
+    assert.notEqual(changed[key], fromDisk)
+    if (kind === 'user-index') {
+      await loadSource(source, { dataDir, previous, hostVersion: '0.3.0-rc.3' })
+      assert.equal(hits.at(-1).inm, null, 'host-specific decisions are not interchangeable')
+    }
+  }
 })

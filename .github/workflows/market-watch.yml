@@ -1,0 +1,56 @@
+name: Market watch
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/market-watch.yml'
+      - 'scripts/monitor-markets.mjs'
+      - 'scripts/market-baseline.json'
+      - 'lib/radar.js'
+      - 'lib/sources/**'
+  schedule:
+    - cron: '37 3 * * *' # 03:37 UTC daily
+
+permissions:
+  contents: read
+
+concurrency:
+  group: market-watch-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  markets:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      # Restore the latest comparison data from the default branch, including after parser changes.
+      # Each source's last good snapshot carries its own reader hash for ETag eligibility.
+      - uses: actions/cache/restore@v4
+        id: baseline
+        with:
+          path: ${{ runner.temp }}/market-watch.json
+          key: market-watch-v2-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            market-watch-v2-${{ github.repository_id }}-
+      - name: Rank and inspect public plugin indexes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MARKET_READER_HASH: ${{ hashFiles('lib/sources/**', 'lib/radar.js', 'scripts/monitor-markets.mjs') }}
+        run: node scripts/monitor-markets.mjs --cache "$RUNNER_TEMP/market-watch.json"
+
+      # A partial outage should retain each affected source's last good count and record the failure.
+      - uses: actions/cache/save@v4
+        if: ${{ github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && !cancelled() && steps.baseline.outputs.cache-primary-key != '' }}
+        with:
+          path: ${{ runner.temp }}/market-watch.json
+          key: ${{ steps.baseline.outputs.cache-primary-key }}

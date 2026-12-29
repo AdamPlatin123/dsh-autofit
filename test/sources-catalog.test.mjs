@@ -125,7 +125,7 @@ test('sourceStatus and catalogUnavailable: 502 only when no plugin source has an
   assert.equal(offersPlugins({ kind: 'host-market' }), true)
 })
 
-test('hostMarketList keeps http(s) index URLs only', () => {
+test('hostMarketList rejects invalid and unsupported index URLs', () => {
   assert.deepEqual(hostMarketList([{ url: 'https://a/index.json', title: { en: 'A' } }, { url: 'file:///x' }, null, { url: 3 }, { url: 'http://b', error: 'down' }]), [
     { url: 'https://a/index.json', title: { en: 'A' }, description: null, error: null },
     { url: 'http://b', title: null, description: null, error: 'down' },
@@ -231,7 +231,10 @@ test('catalog route: a 0.4.0 request gets every old field, plus facets and sourc
   assert.equal(v.limit, 30)
   assert.equal(v.source, AWESOME_SOURCES[0])
   assert.equal(v.radarAt, '2026-11-13T21:16:09Z')
-  assert.ok(v.total >= 10, `total ${v.total}`)
+  const full = (await call('catalog', { itemKeys: true })).body.value
+  assert.equal(full.total, fixture('format1-whoishuhu.json').plugins.length)
+  assert.deepEqual(v.items.map(i => i.key), full.items.filter(i => i.compatible !== false).map(i => i.key),
+    'older clients cannot disable incompatible offers')
   assert.ok(v.items.every((it) => it.trust !== 'browse'), 'radar-repos is off by default')
   for (const it of v.items) {
     for (const k of [...OLD_ITEM_FIELDS, ...NEW_ITEM_FIELDS]) assert.ok(Object.hasOwn(it, k), `${it.name}: ${k}`)
@@ -241,7 +244,7 @@ test('catalog route: a 0.4.0 request gets every old field, plus facets and sourc
   const stars = v.items.map((it) => it.stars ?? -1)
   assert.deepEqual(stars, [...stars].sort((a, b) => b - a)) // stars sort, as 0.4.0
   const host = v.sourceStatus.find((s) => s.kind === 'host-market')
-  assert.equal(host.trust, 'host')
+  assert.equal(host.trust, 'browse')
   assert.equal(host.url, HOST_INDEX)
   assert.equal(host.state, 'ok')
   assert.deepEqual(v.sourceStatus.map((s) => s.id).slice(0, 2), ['radar', 'awesome'])

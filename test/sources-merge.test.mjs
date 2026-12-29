@@ -323,6 +323,55 @@ test('paging: offset and limit slice the sorted result, total is unaffected', ()
   assert.equal(queryCatalog(ix, { limit: 1e9 }).limit, 1000)
 })
 
+test('pages share matching rows, but sorting, pagination and returned facet objects stay independent', () => {
+  const ix = sample()
+  const request = { sources: ['who'], limit: 1 }
+  const first = queryCatalog(ix, request)
+  assert.deepEqual(names(first), ['alpha-chart'])
+  first.items.pop()
+  first.facets.categories.ui = 999
+  first.facets.sources.who = 999
+  first.facets.radar.none = 999
+  const next = queryCatalog(ix, { ...request, offset: 1, limit: 2, sort: 'updated' })
+  assert.deepEqual(names(next), ['alpha-chart', 'epsilon'], 'the selected market dates delta-ui and leaves alpha-chart undated')
+  assert.equal(next.items[0].updatedAt, null)
+  const recent = queryCatalog(ix, { ...request, offset: 0, limit: 3, sort: 'updated' })
+  assert.deepEqual(recent.items.map(i => [i.name, i.updatedAt]), [['delta-ui', 200], ['alpha-chart', null], ['epsilon', null]])
+  const original = queryCatalog(ix, { q: 'alpha', sort: 'updated' })
+  assert.equal(original.items[0].updatedAt, 300, 'the unfiltered result retains the date from awesome')
+  assert.equal(next.total, 3)
+  assert.equal(next.facets.categories.ui, 2)
+  assert.equal(next.facets.sources.who, 3)
+  assert.equal(next.facets.radar.none, 1)
+  request.sources[0] = 'awesome'
+  assert.deepEqual(names(queryCatalog(ix, { ...request, limit: 10 })), ['alpha-chart', 'gamma-tool', 'beta-memory'])
+  assert.equal(queryCatalog(ix, { sources: [] }).total, 0)
+  assert.equal(queryCatalog(ix, {}).total, 5)
+})
+
+test('installed and legacy predicates never use or populate a shared match cache', () => {
+  const ix = sample()
+  const visible = new Set(['gamma-tool'])
+  const predicate = item => visible.has(item.name)
+  assert.equal(queryCatalog(ix).total, 5)
+  assert.deepEqual(names(queryCatalog(ix, { predicate })), ['gamma-tool'])
+  visible.clear()
+  assert.equal(queryCatalog(ix, { predicate }).total, 0)
+  assert.equal(queryCatalog(ix).total, 5)
+  const fresh = buildIndex(ix.items.slice(0, 2))
+  assert.equal(queryCatalog(fresh).total, 2)
+})
+
+test('numeric ties and unknown values preserve lowercase name order and original order within each name', () => {
+  const items = ['z', 'b', 'B', 'a', 'y', 'd'].map((name, i) => ({
+    name, offers: [], stars: i < 4 ? 1 : null, updatedAt: i < 4 ? 10 : null,
+  }))
+  const ix = buildIndex(items)
+  for (const sort of ['stars', 'updated']) {
+    assert.deepEqual(names(queryCatalog(ix, { sort })), ['a', 'b', 'B', 'z', 'd', 'y'])
+  }
+})
+
 test('queryCatalog validates its options', () => {
   const ix = sample()
   assert.throws(() => queryCatalog({}, {}), TypeError)
@@ -390,4 +439,59 @@ test('facets count catalog ids that collide with Object.prototype names', () => 
   assert.equal(JSON.parse(JSON.stringify(r.facets)).categories.__proto__, 1)
   assert.equal(Object.getPrototypeOf(r.facets.categories), Object.prototype, 'no pollution, plain object')
   assert.equal(queryCatalog(buildIndex(items), { category: '__proto__' }).total, 1)
+})
+
+test('selecting a market changes the offered version and trust on the returned page only', () => {
+  const { items } = mergeCatalog([
+    src('builtin', [off('builtin', 'example', { version: '2.0.0', repo: 'o/r' })], 'builtin'),
+    src('host', [git('host', 'example', 'https://github.com/o/r', { repo: 'o/r', compatible: false })], 'host'),
+    src('community', [off('community', 'example', { version: '3.0.0', repo: 'o/r' })], 'browse'),
+  ])
+  const index = buildIndex(items)
+  const chosen = opts => {
+    const { items: [item] } = queryCatalog(index, opts)
+    const offer = item.offers[item.chosen]
+    return [offer.sourceId, offer.version, offer.install.kind, offer.trust, offer.compatible]
+  }
+  const original = ['builtin', '2.0.0', 'npm', 'builtin', undefined]
+  const host = ['host', '1.0.0', 'git', 'host', false]
+  assert.deepEqual(chosen({}), original)
+  assert.deepEqual(chosen({ sources: ['host'] }), host)
+  assert.deepEqual(chosen({ sources: ['host'], disableSourceProjection: true }), original, 'legacy response from cached query')
+  assert.deepEqual(chosen({ sources: ['host'], sort: 'name' }), host)
+  assert.deepEqual(chosen({ sources: ['community', 'host'] }), host, 'priority among the selected sources')
+  assert.deepEqual(chosen({ sources: ['host'], predicate: item => item === items[0] }), host)
+  assert.deepEqual(chosen({ sources: ['community'] }), ['community', '3.0.0', 'npm', 'browse', undefined])
+  assert.deepEqual(chosen({}), original)
+  assert.equal(items[0].chosen, 0)
+})
+
+test('an incompatible market default never silently becomes a different same-name install', () => {
+  const { items } = mergeCatalog([
+    src('host', [off('host', 'a', { compatible: false })], 'host'),
+    src('other', [off('other', 'a', { version: '2.0.0' })], 'trusted'),
+  ])
+  const index = buildIndex(items)
+  const [original] = queryCatalog(index).items
+  assert.equal(original.offers[original.chosen].compatible, false)
+  const [selected] = queryCatalog(index, { sources: ['other'] }).items
+  assert.equal(selected.offers[selected.chosen].install.spec, 'a@2.0.0')
+  assert.notEqual(selected.offers[selected.chosen].compatible, false)
+})
+
+test('Git packages at root, case-sensitive directories and other hosts keep distinct update identities', () => {
+  for (const [url, repo] of [['https://github.com/o/r', 'o/r'], ['https://gitlab.com/o/r', null]]) {
+    const leaves = [null, 'Packages/Example', 'packages/example']
+    const sources = leaves.map((directory, i) => {
+      const id = 'market-' + i
+      const offering = git(id, 'plugin', url, { directory, repo })
+      if (directory) offering.install.spec += '&path:/' + directory
+      return src(id, [offering])
+    })
+    const { items } = mergeCatalog(sources)
+    assert.equal(items.length, 3)
+    assert.equal(new Set(items.map(item => item.key)).size, 3)
+    assert.ok(items.every(item => item.conflict && item.offers.length === 1))
+    if (repo) assert.deepEqual(items.map(item => item.directory), leaves)
+  }
 })

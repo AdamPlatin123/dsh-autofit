@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Autofit · 插件试装与修复",
+    "description": "升级 DSH 前对比插件版本要求，在临时环境试装，定位加载错误，修复副本并复测。",
+    "detail": "docs/DETAIL.zh.md"
+  }
+}

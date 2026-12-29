@@ -37,7 +37,7 @@ test('every preset names a known format and has the full documented shape', () =
   assert.deepEqual([...PRESET_ADAPTERS].sort(), [...ADAPTERS].sort())
   for (const p of PRESETS) {
     assert.deepEqual(Object.keys(p), KEYS, p.id)
-    assert.ok(p.format === 'format1' || ADAPTERS.includes(p.format), `${p.id}: ${p.format}`)
+    assert.ok(['format1', 'shop-pointer'].includes(p.format) || ADAPTERS.includes(p.format), `${p.id}: ${p.format}`)
     assert.ok(p.title.zh && p.title.en, p.id)
     assert.ok(p.repo === null || /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(p.repo), p.id)
     assert.ok(p.license === null || /^[A-Za-z0-9.+-]+$/.test(p.license), `${p.id}: license is an SPDX id or null`)
@@ -45,6 +45,11 @@ test('every preset names a known format and has the full documented shape', () =
       `${p.id}: attribution is a { zh, en } map so the Chinese UI shows it in Chinese`)
     assert.ok(typeof p.notes === 'string' && p.notes, p.id)
     assert.match(p.checkedAt, /^\d{4}-\d{2}-\d{2}$/)
+    if (p.entries === null) {
+      assert.equal(p.plugins, null)
+      assert.match(p.notes, /未统计/)
+      continue
+    }
     assert.ok(Number.isInteger(p.entries) && p.entries > 0, `${p.id}: every preset is measured`)
     assert.equal(p.plugins.npm + p.plugins.git + p.plugins.other, p.entries, p.id)
   }

@@ -12,6 +12,7 @@ const FIXTURE = JSON.parse(readFileSync(new URL('./fixtures/sources/format1-whoi
 const INDEX_URL = 'https://dsh.example/market/index.json'
 const HOST = '0.2.1-rc.2'
 const SHA = 'a'.repeat(40)
+const PUBLIC_NPM = 'https://registry.npmjs.org/'
 
 /** DSH's format-1 module from the local install (no devDependency), or undefined. */
 async function officialMarketIndex() {
@@ -88,11 +89,13 @@ test('readFormat1 reads a real (trimmed) whoishuhu index', () => {
   assert.equal(bridge.repo, 'yaodongh/dsh-vscode-bridge', 'no repository: repo comes from the git source')
   assert.equal(bridge.stars, null)
   assert.equal(bridge.publishedAt, FIXTURE.plugins.find((p) => p.name === 'dsh-vscode-bridge').versions[0].publishTimestamp)
-  // no version admits the host: fall back to the newest stable
+  // No version admits the host: fallback is for display only.
   assert.equal(o.get('dsh-mascot-pet').version, '0.1.0')
+  assert.equal(o.get('dsh-mascot-pet').compatible, false)
   for (const offering of r.offerings) {
     assert.deepEqual(Object.keys(offering), ['sourceId', 'name', 'title', 'description', 'category', 'keywords', 'version',
-      'versionCount', 'publishedAt', 'engines', 'repo', 'directory', 'homepage', 'icon', 'install', 'stars', 'labels'])
+      'versionCount', 'publishedAt', 'engines', 'repo', 'directory', 'homepage', 'icon', 'install', 'stars', 'labels',
+      ...(!enginesAdmit(offering.engines, HOST) ? ['compatible'] : [])])
     assert.equal(offering.sourceId, 'who')
     assert.ok(offering.keywords.length <= 12)
   }
@@ -145,8 +148,7 @@ test('readFormat1 is lenient per entry and counts what it skips', () => {
   assert.equal(o.get('dup').version, '1.0.0', 'the first entry of a name wins')
   assert.equal(o.get('mixed').version, '1.1.0', 'unsorted versions are sorted; invalid ones dropped')
   assert.equal(o.get('mixed').versionCount, 3)
-  assert.equal(o.get('reg-default').install.registry, null)
-  assert.equal(o.get('reg-default').install.repairable, true)
+  assert.equal(o.get('reg-default').install.registry, PUBLIC_NPM)
   const texts = o.get('texts')
   assert.equal(texts.title.length, 200)
   assert.deepEqual(texts.description, { en: 'hello' })
@@ -188,11 +190,12 @@ test('install specs mirror DSH marketInstallTarget on the same entries', async (
   const official = await officialMarketIndex()
   const semver = officialSemver()
   if (!official || !semver) return t.skip('dsh not installed locally')
-  // The real fixture has npm, git and git+path entries; no live index uses source.registry yet, so one
-  // synthetic npm+registry entry (shaped like the fixture's npm entries) is added: DSH installs it from that
-  // registry, which the trial/repair/install path cannot do yet, so the reader leaves it out.
+  // DSH Go also lists explicit public npm sources. Compare this case to the host alongside scoped private npm.
   const doc = structuredClone(FIXTURE)
   doc.plugins.push({
+    name: '@scope/public-reg',
+    versions: [npmVersion('1.2.0', { source: { type: 'npm', registry: 'https://registry.npmjs.org' } })],
+  }, {
     name: '@scope/private-reg',
     versions: [npmVersion('1.2.0', { source: { type: 'npm', registry: 'https://npm.pkg.example.com/team' } }),
       npmVersion('1.1.0', { source: { type: 'npm', registry: 'https://npm.pkg.example.com/team' } })],
@@ -202,9 +205,8 @@ test('install specs mirror DSH marketInstallTarget on the same entries', async (
   const kinds = new Set()
   for (const plugin of parsed.plugins) {
     const offering = ours.get(plugin.name)
-    if (plugin.versions.every((v) => v.source.registry)) {
-      assert.equal(offering, undefined, `${plugin.name}: registry-only entries are skipped`)
-      kinds.add('npm+registry')
+    if (plugin.name === '@scope/private-reg') {
+      assert.equal(offering, undefined, 'unsupported private registries are skipped')
       continue
     }
     assert.ok(offering, plugin.name)
@@ -220,28 +222,51 @@ test('install specs mirror DSH marketInstallTarget on the same entries', async (
     const stable = plugin.versions.some((v) => semver.prerelease(v.version) === null)
     const dshDefault = compatible.find((v) => !stable || semver.prerelease(v.version) === null)?.version
     if (dshDefault !== undefined) assert.equal(offering.version, dshDefault, plugin.name)
+    assert.equal(offering.compatible === false, dshDefault === undefined, plugin.name)
   }
   assert.deepEqual([...kinds].sort(), ['git', 'git+path', 'npm', 'npm+registry'])
 })
 
 test('spec helpers refuse unsafe or non-canonical input', () => {
   assert.equal(gitInstall('https://github.com/o/r/', SHA).error, 'invalid-source')
+  assert.equal(gitInstall('https://github.com/o/r?', SHA).error, 'invalid-source')
+  assert.equal(gitInstall('https://github.com/o/r#', SHA).error, 'invalid-source')
   assert.equal(gitInstall('https://github.com/o', SHA).error, 'invalid-source')
   assert.equal(gitInstall('https://github.com/o/r.tgz', SHA).error, 'invalid-source')
   assert.equal(gitInstall('https://u:p@github.com/o/r', SHA).error, 'invalid-source')
   assert.equal(gitInstall('https://github.com/o/r', SHA.toUpperCase()).error, 'invalid-source')
   assert.equal(gitInstall('https://github.com/o/r.git', SHA, 'a/b').install.spec, `git+https://github.com/o/r.git#${SHA}&path:/a/b`)
   assert.equal(npmInstall('-rf', '1.0.0').error, 'invalid-spec', 'a spec never starts with -')
+  assert.equal(npmInstall('scope/name', '1.0.0').error, 'invalid-spec')
+  assert.equal(npmInstall('a', 'latest').error, 'invalid-spec')
   assert.equal(npmInstall('a', '1.0.0', 'ftp://x').error, 'invalid-source')
   assert.equal(npmInstall('a', `1.0.0 ${'x'}`).error, 'invalid-spec')
 })
 
-test('npm entries naming a non-default registry are skipped (the install path cannot honour the registry)', () => {
+test('explicit public npm retains its identity and cannot be repaired using the profile registry', () => {
+  for (const registry of ['https://registry.npmjs.org', PUBLIC_NPM]) {
+    assert.deepEqual(npmInstall('@scope/name', '1.2.3', registry).install, {
+      kind: 'npm', spec: '@scope/name@1.2.3', registry: PUBLIC_NPM, pinned: true, repairable: false,
+    })
+  }
+  assert.deepEqual(npmInstall('a', '1.0.0').install, {
+    kind: 'npm', spec: 'a@1.0.0', registry: null, pinned: true, repairable: true,
+  })
+  for (const registry of [
+    'http://registry.npmjs.org/', 'https://registry.npmjs.org:443/', 'https://REGISTRY.npmjs.org/',
+    'https://@registry.npmjs.org/', 'https://u:p@registry.npmjs.org/', 'https://registry.npmjs.org@other.org/',
+    'https://registry.npmjs.org.example/', 'https://registry.npmjs.org./', 'https://registry%2enpmjs.org/',
+    PUBLIC_NPM + 'path', PUBLIC_NPM + '/', PUBLIC_NPM + 'dir/..', PUBLIC_NPM + '%2e',
+    PUBLIC_NPM + '?', PUBLIC_NPM + '#', PUBLIC_NPM + '?token=abc', PUBLIC_NPM + '#f',
+    PUBLIC_NPM + ' ', '\n' + PUBLIC_NPM, '', [], {},
+  ]) assert.ok(npmInstall('a', '1.0.0', registry).error, JSON.stringify(registry))
+})
+
+test('private registries remain unsupported and cannot override a profile-backed entry', () => {
   assert.equal(npmInstall('a', '1.0.0', 'https://npm.corp.example/').error, 'unsupported-registry')
-  assert.equal(npmInstall('a', '1.0.0', 'https://registry.npmjs.org').install.registry, null)
   const r = readFormat1({ format: 1, plugins: [
     { name: 'internal-tool', versions: [npmVersion('1.0.0', { source: { type: 'npm', registry: 'https://npm.corp.example/' } })] },
-    // a mixed entry falls back to its public versions
+    // The explicitly listed older version uses the profile's registry.
     { name: 'mixed-reg', versions: [npmVersion('2.0.0', { source: { type: 'npm', registry: 'https://npm.corp.example/' } }), npmVersion('1.0.0')] },
   ] }, { sourceId: 'u' })
   assert.deepEqual(r.skippedBy, { 'unsupported-registry': 1 })
@@ -282,4 +307,118 @@ test('a hostile engines.dsh cannot stall the reader: long ranges are capped, inv
   }
   assert.equal(chooseVersion([{ version: '1.0.0', engines: `${'>=0.0.1 '.repeat(40)}` }], HOST).compatible, false,
     'a range over 256 chars is invalid even when every comparator would admit the host')
+})
+
+function listed(version, extra = {}) {
+  return npmVersion(version, { install: { spec: 'example@' + version }, compatibility: { compatible: true }, ...extra })
+}
+
+function readListing(versions, defaultVersion, options = {}) {
+  const doc = { format: 1, plugins: [{ name: 'example', versions, defaultVersion }] }
+  return readFormat1(doc, { sourceId: 'host', nativeListing: true, hostVersion: HOST, ...options })
+}
+
+test('only native listings take their default from DSH, raw JSON cannot forge it', () => {
+  const versions = [listed('2.0.0'), listed('1.0.0')]
+  const [selected] = readListing(versions, '1.0.0').offerings
+  assert.equal(selected.install.spec, 'example@1.0.0')
+  assert.equal(selected.versionCount, 2)
+  assert.notEqual(selected.compatible, false)
+  const [raw] = readListing(versions, '1.0.0', { nativeListing: false }).offerings
+  assert.equal(raw.install.spec, 'example@2.0.0')
+  const missing = readListing(versions, '1.9.0')
+  assert.equal(missing.offerings.length, 0)
+  assert.equal(missing.skippedBy['no-valid-version'], 1)
+})
+
+test('no default version, contradictory or unconfirmed compatibility leaves a read-only card', () => {
+  for (const r of [
+    readListing([listed('1.0.0')]),
+    readListing([listed('1.0.0', { compatibility: undefined })], '1.0.0'),
+    readListing([listed('1.0.0', { compatibility: { compatible: false, exempted: true } })], '1.0.0'),
+    readListing([listed('1.0.0', { engines: { dsh: '>=9' } })], '1.0.0'),
+    // A matching prerelease is not the default when stable versions are listed, even if all stables conflict.
+    readListing([npmVersion('2.0.0-rc.1'), npmVersion('1.0.0', { engines: { dsh: '>=9' } })],
+      undefined, { nativeListing: false }),
+  ]) {
+    assert.equal(r.offerings.length, 1)
+    assert.equal(r.offerings[0].compatible, false)
+    assert.equal(r.offerings[0].version, '1.0.0')
+  }
+})
+
+test('native public npm installs require matching explicit registries in the source and install target', () => {
+  const read = (sourceRegistry, installRegistry) => readListing([listed('1.0.0'), listed('2.0.0', {
+    source: { type: 'npm', registry: sourceRegistry },
+    install: { spec: 'example@2.0.0', registry: installRegistry },
+  })], '2.0.0')
+  for (const registry of [PUBLIC_NPM, 'https://registry.npmjs.org']) {
+    for (const r of [read(registry, PUBLIC_NPM), read(PUBLIC_NPM, registry)]) {
+      assert.deepEqual(r.offerings[0].install, {
+        kind: 'npm', spec: 'example@2.0.0', registry: PUBLIC_NPM, pinned: true, repairable: false,
+      })
+    }
+  }
+  for (const registry of [undefined, null, 'https://npm.team.example/', PUBLIC_NPM + 'dir/..', PUBLIC_NPM + '?']) {
+    for (const r of [read(registry, PUBLIC_NPM), read(PUBLIC_NPM, registry)]) {
+      assert.equal(r.offerings.length, 0)
+      assert.equal(r.skipped, 1)
+    }
+  }
+  assert.equal(read(undefined, null).offerings.length, 0)
+  assert.equal(read('https://npm.team.example/', 'https://npm.team.example/').offerings.length, 0)
+})
+
+test('native defaults with missing sources, changed targets or mismatched registries never drift to an older release', () => {
+  for (const changes of [
+    { source: undefined }, { install: undefined }, { install: { spec: 'example@1.0.0' } },
+    { install: { spec: 'renamed@2.0.0' } },
+    { install: { spec: 'example@2.0.0', registry: 'https://npm.team.example' } },
+    { source: { type: 'npm', registry: 'https://registry.npmjs.org/' } },
+    { source: { type: 'npm', registry: 'https://npm.team.example' } },
+    { source: { type: 'git', url: 'https://github.com/o/r', commit: SHA } },
+    { engines: { dsh: 9 } }, { engines: '>=9' },
+  ]) {
+    const r = readListing([listed('1.0.0'), listed('2.0.0', changes)], '2.0.0')
+    assert.equal(r.offerings.length, 0)
+    assert.equal(r.skipped, 1)
+  }
+})
+
+test('native installs preserve the exact official Git commit and monorepo directory', async t => {
+  const official = await officialMarketIndex()
+  if (!official) return t.skip('dsh not installed locally')
+  const entry = { name: 'example', versions: [npmVersion('1.0.0', {
+    source: { type: 'git', url: 'https://github.com/O/R.git', commit: SHA, path: 'Plugins/Example' },
+  })] }
+  const doc = official.parseMarketIndex({ format: 1, title: 'Market', plugins: [entry] }, INDEX_URL)
+  const version = doc.plugins[0].versions[0]
+  const install = official.marketInstallTarget(entry.name, version)
+  const native = { ...version, install, compatibility: { compatible: true } }
+  const [o] = readListing([native], version.version).offerings
+  assert.equal(o.install.spec, install.spec)
+  assert.equal(o.directory, 'Plugins/Example')
+  assert.equal(o.repo, 'o/r')
+  assert.equal(o.install.repairable, false)
+  for (const key of ['install', 'source']) {
+    const changed = { ...native, [key]: { ...native[key], registry: PUBLIC_NPM } }
+    assert.equal(readListing([changed], version.version).skippedBy['unsupported-registry'], 1)
+  }
+  for (const spec of [install.spec.toLowerCase(), install.spec.split('&')[0],
+    install.spec.replace(SHA, 'b'.repeat(40)), 'example@1.0.0']) {
+    assert.equal(readListing([{ ...native, install: { spec } }], version.version).skippedBy['invalid-spec'], 1)
+  }
+})
+
+test('generator github_stars preserves zero, and cross-origin icons require HTTPS', () => {
+  const read = (icon, indexUrl = INDEX_URL) => readFormat1({
+    format: 1, plugins: [{ name: 'sample', versions: [npmVersion('1.0.0')], icon,
+      metadata: { sortKeys: { github_stars: 0, 'github-stars': 10, stars: 20 } } }],
+  }, { sourceId: 'x', indexUrl }).offerings[0]
+  assert.equal(read('icon.svg').stars, 0)
+  assert.equal(read('http://other.test/icon.svg').icon, null)
+  assert.equal(read('https://other.test/icon.svg').icon, 'https://other.test/icon.svg')
+  assert.equal(read('icon.svg', 'http://same.test/index.json').icon, 'http://same.test/icon.svg')
+  assert.equal(read('icon.svg', 'git+https://github.com/o/r.git').icon, null)
+  assert.equal(read('data:image/png;base64,AAAA').icon, null)
 })

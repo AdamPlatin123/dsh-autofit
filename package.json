@@ -1,7 +1,7 @@
 {
   "name": "dsh-autofit",
-  "version": "0.5.0",
-  "description": "DSH (DeepSeek Harness) plugin autofit: trial-install any plugin in a throwaway profile, auto-repair incompatible ones, install only what passes. Companion of DSH Plugin Radar.",
+  "version": "0.6.0-rc.3",
+  "description": "Trial DSH plugins in a temporary profile, compare version requirements offline, and retest targeted repairs before installing.",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -9,7 +9,11 @@
     "deepseek",
     "plugin-compatibility",
     "autofix",
-    "dsh-radar"
+    "dsh-radar",
+    "plugin-market",
+    "DSH 插件",
+    "兼容性检查",
+    "插件修复"
   ],
   "author": "AdamPlatin123",
   "license": "MIT",
@@ -28,18 +32,28 @@
   "exports": {
     ".": "./bundle/index.js",
     "./client": "./bundle/client.js",
+    "./compat": "./lib/compat.js",
     "./probe": "./lib/probe/index.js",
     "./describe": "./lib/describe.js",
     "./radar": "./lib/radar.js",
-    "./locale/*.json": "./bundle/locale/*.json",
+    "./locale/*.json": "./locale/*.json",
     "./icon": "./bundle/icon.svg",
     "./autofix": "./lib/autofix/index.js",
-    "./sources": "./lib/sources/index.js"
+    "./sources": "./lib/sources/index.js",
+    "./market-button": "./lib/market-button.js",
+    "./targets": "./lib/targets/profile.js"
   },
   "files": [
     "bin/",
     "lib/",
     "bundle/",
+    "locale/",
+    "docs/DETAIL.md",
+    "docs/DETAIL.zh.md",
+    "docs/compatibility.md",
+    "docs/DSH-Go.md",
+    "docs/market-button.md",
+    "docs/markets.md",
     "README.md",
     "LICENSE"
   ],
@@ -58,13 +72,38 @@
       ]
     }
   },
+  "dshGo": {
+    "v": 1,
+    "title": "DSH Autofit",
+    "icon": "wrench",
+    "contributes": {
+      "panels": [
+        {
+          "id": "autofit-status",
+          "title": {
+            "zh": "Autofit 安装检查",
+            "en": "Autofit checks"
+          },
+          "placement": [
+            "session.tab",
+            "features"
+          ],
+          "view": "./lib/targets/go-status.json"
+        }
+      ]
+    }
+  },
   "scripts": {
+    "contracts": "node scripts/dsh-contracts.mjs",
     "build:index": "node scripts/build-index.mjs",
     "check:release": "node scripts/check-release.mjs",
     "prepublishOnly": "node scripts/check-release.mjs --publish && npm test",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "check:market": "node scripts/check-market.mjs"
   },
   "engines": {
-    "node": ">=22"
-  }
+    "node": ">=22",
+    "dsh": ">=0.1.5-0"
+  },
+  "icon": "./bundle/icon.svg"
 }

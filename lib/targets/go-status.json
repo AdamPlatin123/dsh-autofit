@@ -1,0 +1,8 @@
+{
+  "type": "stack",
+  "title": "DSH Autofit",
+  "children": [
+    { "type": "text", "text": "暂无实时状态。请检查当前主机上的 Autofit 和 DSH Go 原生桥接是否已启用。" },
+    { "type": "text", "text": "Live status unavailable. Check that Autofit and the native bridge are enabled on this host.", "tone": "muted" }
+  ]
+}

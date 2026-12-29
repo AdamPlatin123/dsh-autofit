@@ -1,0 +1,34 @@
+{
+  "name": "dsh-1024store-catalog",
+  "updated": "2026-11-30",
+  "count": 1,
+  "total": 1234,
+  "categories": [
+    {
+      "id": "ui",
+      "order": 1,
+      "label": {
+        "en": "UI",
+        "zh": "界面"
+      }
+    }
+  ],
+  "plugins": [
+    {
+      "id": "Example/icon",
+      "name": "dsh-icon",
+      "owner": "Example",
+      "url": "https://github.com/Example/icon",
+      "category": "ui",
+      "description": {
+        "en": "Icons",
+        "zh": "图标"
+      },
+      "install": "dsh plugin --profile web add @example/dsh-icon",
+      "target": "@example/dsh-icon",
+      "allowBuild": null,
+      "added": "2026-11-30",
+      "stars": 7
+    }
+  ]
+}

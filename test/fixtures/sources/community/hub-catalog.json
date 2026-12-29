@@ -1,0 +1,22 @@
+[
+  {
+    "s": "notes",
+    "o": "Example",
+    "n": "dsh-notes",
+    "vr": "v2.4.6",
+    "c": "tools",
+    "t": [
+      "dsh-plugin"
+    ],
+    "d": "笔记",
+    "r": {
+      "repo": "Example/dsh-notes",
+      "npmPackage": "dsh-example-notes"
+    },
+    "ic": "dsh plugin --profile web add dsh-example-notes",
+    "igc": "dsh plugin --profile web add github:Example/dsh-notes",
+    "v": "verified",
+    "u": "2026-11-30",
+    "sg": 17
+  }
+]

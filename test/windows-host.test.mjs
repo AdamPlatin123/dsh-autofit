@@ -1,7 +1,7 @@
 // Regressions found running 0.3.11 on Windows (2026-11-08): pnpm 9 refusing `add` in the profile workspace,
 // DSH 0.2.1 bin.js exiting silently on Node 22.14, npm's sh shim not parsed, GNU tar reading `C:\…` as a host.
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -46,9 +46,9 @@ test('dshPackageDir reads npm\'s sh shim ($basedir) and cmd shim (%dp0%)', () =>
     writeFileSync(sh, '#!/bin/sh\nbasedir=$(dirname "$(echo "$0" | sed -e \'s,\\\\,/,g\')")\nif [ -x "$basedir/node" ]; then\n  exec "$basedir/node"  "$basedir/node_modules/@deepseek-ai/dsh/lib/bin.js" "$@"\nelse \n  exec node  "$basedir/node_modules/@deepseek-ai/dsh/lib/bin.js" "$@"\nfi\n')
     const cmd = path.join(prefix, 'dsh.cmd')
     writeFileSync(cmd, '@ECHO off\r\nSET dp0=%~dp0\r\n"%_prog%"  "%dp0%\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js" %*\r\n')
-    assert.equal(dshPackageDir(sh, {}), pkg)
+    assert.equal(dshPackageDir(sh, {}), realpathSync(pkg))
     // `%dp0%\node_modules\…` is a Windows path; elsewhere the backslashes are file-name characters.
-    if (process.platform === 'win32') assert.equal(dshPackageDir(cmd, {}), pkg)
+    if (process.platform === 'win32') assert.equal(dshPackageDir(cmd, {}), realpathSync(pkg))
   } finally {
     rmSync(prefix, { recursive: true, force: true })
   }

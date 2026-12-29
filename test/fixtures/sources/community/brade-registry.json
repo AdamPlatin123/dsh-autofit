@@ -1,0 +1,26 @@
+{
+  "generated_at": "2026-11-30",
+  "count": 1,
+  "source": "partial-merge",
+  "repos": [
+    {
+      "full_name": "Example/project",
+      "name": "project",
+      "description": "Project",
+      "html_url": "https://github.com/Example/project",
+      "stargazers_count": 8,
+      "updated_at": "2026-11-30",
+      "topics": [
+        "dsh-plugin"
+      ],
+      "archived": false,
+      "pkg_name": "dsh-project",
+      "version": "1.1.0",
+      "npm_version": "1.2.3",
+      "npm_pkg_name": "dsh-project",
+      "risk_tier": "safe",
+      "risk_at": "2026-11-30",
+      "category": "coding"
+    }
+  ]
+}
