@@ -59,6 +59,8 @@ node bin/dsh-autofit.js compat --profile "$HOME/.dsh/profiles/web" --dsh 0.3.0-r
 
 `range-match` 只表示版本范围匹配。缺少声明、未知版本、无组合包入口和读取失败应单独核验。退出码 0 表示没发现明确冲突，2 表示存在冲突，3 表示批量读取不完整且无其他冲突，64 表示调用或清单有误。脚本若要求全部可判定，还应检查 JSON 里的 `needsReview`、`unresolved` 或每行的 `status`。
 
+整套配置预检保留 npm 别名，在 `blocked`、`newlyBlocked` 和 `needsReview` 中按配置键定位。若 DSH 接受预发布版而 npm 按常规范围排除它，会单独提示 `npm-peer-prerelease`。仅当同一个项目也安装了对应版本的 `@deepseek-ai/dsh` 时需要核对这个风险。提示不改变宿主判定和退出码。
+
 ### 旧版运行记录（2026-11-06，保留作参考）
 
 | DSH | 入口 | 检查接口 |

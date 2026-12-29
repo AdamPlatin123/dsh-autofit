@@ -38,6 +38,7 @@ if (cmd === 'targets') {
       for (const row of rows) {
         console.log(`${row.name}@${row.version} · ${row.host.platform}/${row.host.arch} · DSH ${row.host.dsh ?? '?'} · ${row.host.gate}` +
           (report.packages ? ' · ' + (row.selected == null ? '选择状态未知' : row.selected ? '已选中' : '未选中') : ''))
+        if (row.host.peerWarning) console.log('npm-peer-prerelease\t同一项目中已安装该预发布版 DSH 时，请核对 npm peer 解析。')
         for (const t of row.targets) console.log([t.label, t.status, t.reason].join('\t'))
       }
       for (const x of report.unresolved ?? []) console.log(x.key, x.reason)
@@ -63,6 +64,10 @@ if (cmd === 'targets') {
       console.log('DSH\tblocked\tnew vs first target\treview')
       for (const row of report.targets)
         console.log([row.version, ...[row.blocked, row.newlyBlocked, row.needsReview].map(list => list.join(', ') || '-')].join('\t'))
+      for (const pkg of report.packages) {
+        const versions = pkg.rows.filter(r => r.peerWarning).map(r => r.version)
+        if (versions.length) console.log(['npm-peer-prerelease', pkg.dependencyName ?? pkg.name, versions.join(', ')].join('\t'))
+      }
       for (const item of report.unresolved) console.log(`unresolved\t${item.name}\t${item.reason}`)
     } else {
       console.log(`${report.name ?? dir} · Node ${report.node} · static declarations only (not a trial)`)
@@ -70,6 +75,7 @@ if (cmd === 'targets') {
       for (const row of report.rows) {
         const conflicts = [...row.nodeChecks,...row.native,...row.additional]
           .filter(c => c.status !== 'matches').map(c => `${c.name}=${JSON.stringify(c.range)} (${c.status})`)
+        if (row.peerWarning) conflicts.push(`npm-peer-prerelease (if installed together, ${row.peerWarning.name}=${JSON.stringify(row.peerWarning.range)})`)
         console.log([row.version,row.gate,row.status,row.entry ?? 'unknown',conflicts.join(', ')].join('\t'))
       }
     }

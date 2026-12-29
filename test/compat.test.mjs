@@ -67,7 +67,7 @@ test('offline profile reports new conflicts separately and never imports plugin 
   put('.', { dependencies: { '@a/b': '^1', absent: '*', '../escape': '*', alias: 'npm:a' } })
   put('node_modules/@a/b', { name: '@a/b', version: '1.0.0', type: 'module', dsh: { bundle: {} }, ...peer('<0.4.0-0') })
   writeFileSync(path.join(dir, 'node_modules/@a/b/index.js'), 'throw new Error("must never be executed")')
-  put('node_modules/alias', { name: 'a', version: '1.0.0' })
+  put('node_modules/alias', { name: 'wrong', version: '1.0.0' })
   const r = profileCompatibility(dir, { targets: [earlier, modern], node })
   assert.deepEqual(r.targets[0].blocked, [])
   assert.deepEqual(r.targets[1].newlyBlocked, ['@a/b'])
@@ -81,4 +81,56 @@ test('offline profile reports new conflicts separately and never imports plugin 
   assert.equal(run(path.join(dir, 'node_modules/@a/b'), '--dsh', earlier).status, 0)
   assert.equal(run(dir, '--dsh', 'latest').status, 64)
   assert.equal(run('--profile', dir, 'extra').status, 64)
+})
+
+test('npm prerelease peer warnings do not override DSH gates or imply a package-manager failure', () => {
+  const name = '@deepseek-ai/dsh'
+  const range = '>=0.1.5-0'
+  const manifest = { engines: { dsh: range }, peerDependencies: { [name]: range },
+    peerDependenciesMeta: { [name]: { optional: true } } }
+  for (const target of [earlier, later, '0.3.0-rc.3']) {
+    const [row] = compatibility(manifest, { targets: [target], node }).rows
+    assert.equal(row.status, 'range-match')
+    assert.deepEqual(row.peerWarning, { code: 'npm-peer-prerelease', name, range, optional: true })
+  }
+  const warning = (value, target = modern) =>
+    compatibility({ peerDependencies: { [name]: value } }, { targets: [target], node }).rows[0].peerWarning
+  assert.equal(warning(range).optional, false)
+  assert.equal(warning('>=0.4.0-0'), undefined)
+  assert.equal(warning('workspace:^'), undefined)
+  assert.equal(warning('>=1'), undefined)
+  assert.equal(warning(range, '0.4.0'), undefined)
+  assert.equal(compatibility(peer(range), { targets: [modern], node }).rows[0].peerWarning, undefined)
+})
+
+test('profile checks keep both aliases of one plugin, flag wrong identities and report peer warnings by key', t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'autofit-alias-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const dependencies = { main: 'npm:@org/tool@^1', old: 'npm:@org/tool@^1', malformed: 'npm:@org/tool@https://example.org', wrong: 'npm:different' }
+  writeFileSync(path.join(root, 'package.json'), JSON.stringify({ dependencies }))
+  for (const key of Object.keys(dependencies)) {
+    const dir = path.join(root, 'node_modules', key)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+      name: '@org/tool', version: key === 'old' ? '1.0.0' : '1.3.0', dsh: { bundle: { patch: 'patch.yml' } },
+      engines: { dsh: key === 'old' ? '<0.4.0-0' : '>=0.1.5-0' },
+      peerDependencies: { '@deepseek-ai/dsh': '>=0.1.5-0' },
+    }))
+  }
+  const r = profileCompatibility(root, { targets: [later, modern], node })
+  assert.deepEqual(r.packages.map(p => [p.dependencyName, p.name]), [['main', '@org/tool'], ['old', '@org/tool']])
+  assert.deepEqual(r.unresolved.map(p => p.name), ['malformed', 'wrong'])
+  assert.deepEqual(r.targets[1].newlyBlocked, ['old'])
+  assert.deepEqual(r.targets[1].needsReview, ['main'])
+  const cli = fileURLToPath(new URL('../bin/dsh-autofit.js', import.meta.url))
+  const run = (...args) => spawnSync(process.execPath, [cli, ...args, '--node', node, '--dsh', modern], { encoding: 'utf8' })
+  const pkg = path.join(root, 'node_modules', 'main')
+  for (const cmd of ['targets', 'compat']) {
+    const result = run(cmd, pkg)
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /npm-peer-prerelease/)
+  }
+  const output = run('compat', '--profile', root)
+  assert.equal(output.status, 2)
+  assert.match(output.stdout, /npm-peer-prerelease\tmain\t0\.4\.0-rc\.1/)
 })
