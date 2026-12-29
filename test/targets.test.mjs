@@ -172,6 +172,21 @@ test('live evidence requires matching name, version, dependency, entry identity,
   assert.equal((await hostEvidence(manager({ rows: [{ moduleName: name }] }), name, version)).active, 0)
 })
 
+test('a repeated or missing module identity cannot count as positive activation evidence', async () => {
+  const duplicate = { ...active[0], enabled: false }
+  for (const entries of [[...active, duplicate], [duplicate, ...active]]) {
+    assert.deepEqual(await hostEvidence(manager({}, entries), name, version), { state: 'partial', total: 2, active: 1 })
+  }
+  const repeated = manager({ rows: [rows[0], rows[0]] })
+  assert.deepEqual(await hostEvidence(repeated, name, version), { state: 'partial', total: 2, active: 1 })
+  const missing = manager({ rows: [{ entryId: 'missing' }] }, [{ entryId: 'missing', fiberPhase: 'active' }])
+  assert.equal((await hostEvidence(missing, name, version)).active, 0)
+  const duringUpdate = manager()
+  const [bundle] = await duringUpdate.listBundles()
+  duringUpdate.listBundles = () => [bundle, { ...bundle, version: '3.0.0' }]
+  assert.equal(await hostEvidence(duringUpdate, name, version), null)
+})
+
 test('a real profile snapshot is distinct from a running Host and never leaks the source or filesystem paths', async t => {
   const { watcher, profile, dir } = setup(t)
   const input = { watcher, dsh, name, version, profile: 'desktop' }
@@ -190,6 +205,10 @@ test('a real profile snapshot is distinct from a running Host and never leaks th
   assert.equal(offline.canTrial, true)
   assert.equal(offline.spec, name + '@' + version)
   assert.equal(JSON.stringify(offline).includes(dir), false)
+  for (const path of [dir, 'C:\\private\\desktop', 'file:///private/desktop']) {
+    const report = await installedReport({ ...input, profile: path })
+    assert.equal(report.current.profile, null)
+  }
   const privateURL = 'https://user:secret@private.invalid/archive.tgz'
   profile({ [name]: privateURL })
   const changed = await watcher.snapshotInstalled(name, version)

@@ -138,6 +138,13 @@ window.__ModuleLoader__.load({
         tabTrustHint: '请在「来源」中核对网址，确认信任后再安装。',
         tabRadar: '雷达',
         tabLoading: '正在加载目录…',
+        tabPending: '还有 {count} 个来源在更新，已显示可用结果。',
+        tabSort: '目录排序',
+        tabSortStars: '星数最多',
+        tabSortRecent: '最近更新',
+        tabSortName: '按名称',
+        tabDateMissing: '更新日期未知',
+        tabRefreshPages: '重新加载第一页',
         tabEmpty: '没有匹配的插件。',
         tabMore: '加载更多',
         detailOpen: '详情',
@@ -371,6 +378,13 @@ window.__ModuleLoader__.load({
         tabTrustHint: 'Check the URL in Sources and mark this source trusted before installing.',
         tabRadar: 'Radar',
         tabLoading: 'Loading catalog…',
+        tabPending: 'Updating {count} more sources. Showing available results.',
+        tabSort: 'Sort catalog',
+        tabSortStars: 'Most stars',
+        tabSortRecent: 'Recently updated',
+        tabSortName: 'By name',
+        tabDateMissing: 'Update date unknown',
+        tabRefreshPages: 'Reload first page',
         tabEmpty: 'No matching plugins.',
         tabMore: 'Load more',
         detailOpen: 'Details',
@@ -1526,16 +1540,19 @@ window.__ModuleLoader__.load({
       const [detail, setDetail] = useState(null)
       const [sourcesOpen, setSourcesOpen] = useState(false)
       const [sourceId, setSourceId] = useState('')
+      const [sort, setSort] = useState('stars')
+      const revision = useRef(null)
       const seq = useRef(0)
       const qRef = useRef(q)
       qRef.current = q
 
-      const load = useCallback(async (query, offset) => {
+      const load = useCallback(async (query, offset, quiet = false) => {
         const token = ++seq.current
-        if (!offset) setDetail(null)
-        setLoading(true)
+        if (!offset && !quiet) setDetail(null)
+        if (!quiet) setLoading(true)
         setError(null)
-        const r = await postJson(CATALOG_PATH, { q: query, offset, limit: 30, itemKeys: true, sources: sourceId ? [sourceId] : undefined })
+        const r = await postJson(CATALOG_PATH, { q: query, offset, limit: 30, itemKeys: true,
+          sort, progressive: true, revision: revision.current, sources: sourceId ? [sourceId] : undefined })
         if (token !== seq.current) return
         setLoading(false)
         if (!r.ok || !r.value || !Array.isArray(r.value.items)) {
@@ -1545,7 +1562,8 @@ window.__ModuleLoader__.load({
         }
         const sources = new Map()
         for (const s of r.value.sourceStatus || []) if (s && s.id && s.enabled !== false && s.kind !== 'radar-overlay') sources.set(s.id, s)
-        setMeta({ radarAt: r.value.radarAt, sources })
+        revision.current = r.value.revision ?? null
+        setMeta({ radarAt: r.value.radarAt, sources, pending: r.value.pending || 0, paged: !!offset && r.value.offset !== 0 })
         if (sourceId && !sources.has(sourceId)) {
           setItems([])
           setTotal(0)
@@ -1553,13 +1571,24 @@ window.__ModuleLoader__.load({
           return
         }
         setTotal(r.value.total)
-        setItems((prev) => (offset ? prev.concat(r.value.items) : r.value.items))
-      }, [t, sourceId])
+        setItems((prev) => (offset && r.value.offset !== 0 ? prev.concat(r.value.items) : r.value.items))
+      }, [t, sourceId, sort])
 
       useEffect(() => {
         const timer = setTimeout(() => void load(q, 0), q ? 300 : 0)
         return () => { clearTimeout(timer); seq.current++ }
       }, [q, load])
+
+      // Follow the first page only while the Host is finishing a load. Pause while
+      // inspecting a particular offer so a refresh cannot change the clicked version.
+      useEffect(() => {
+        if (!meta || !meta.pending || meta.paged || detail || sourcesOpen || loading || error) return
+        const token = seq.current
+        const timer = setTimeout(() => {
+          if (seq.current === token) void load(q, 0, true)
+        }, items.length ? 2500 : 750)
+        return () => clearTimeout(timer)
+      }, [meta, detail, sourcesOpen, loading, error, q, load, items.length])
 
       // A source change reloads the catalog from the top with the current query.
       // returns the load promise so the sources panel can refresh its states once the catalog has settled
@@ -1587,6 +1616,10 @@ window.__ModuleLoader__.load({
         setSourceId(event.target.value)
       }
       const sources = meta && meta.sources
+      const dateLabel = timestamp => {
+        const date = new Date(timestamp * 1000)
+        return timestamp > 0 && Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 10) : t('tabDateMissing')
+      }
 
       return h('div', { className: 'dsh-autofit-tab' }, h(StyleTag),
         dialog.open && overlayHosts === 0 ? h(AutofitDialog, { t, ctx, initialSpec: dialog.initialSpec, onClose: closeAutofitDialog }) : null,
@@ -1598,23 +1631,31 @@ window.__ModuleLoader__.load({
             [...sources.values()].map((s) => h('option', { key: s.id, value: s.id, title: s.url || s.id },
               (s.kind === 'host-market' ? t('sourcesKindHostMarket') + ' · ' : '') + sourceName(s)))) : null,
           h('input', { className: 'dsh-autofit-input', type: 'search', value: q, placeholder: t('tabSearch'), onChange: (e) => setQ(e.target.value) }),
+          h('select', { className: 'dsh-autofit-input', 'aria-label': t('tabSort'), value: sort,
+            onChange: e => { seq.current++; setItems([]); setTotal(0); setDetail(null); setSort(e.target.value) } },
+            h('option', { value: 'stars' }, t('tabSortStars')),
+            h('option', { value: 'updated' }, t('tabSortRecent')),
+            h('option', { value: 'name' }, t('tabSortName'))),
           h('span', null, fmt(t, 'tabOf', { total })),
           meta && meta.radarAt ? h('a', { href: 'https://github.com/AdamPlatin123/dsh-plugin-radar', target: '_blank', rel: 'noreferrer noopener' }, `${t('tabRadar')} ${String(meta.radarAt).slice(0, 10)}`) : null,
           h('button', { type: 'button', className: 'dsh-autofit-btn', onClick: () => setSourcesOpen(true) }, t('sourcesOpen'))),
         error ? h(ErrorBox, { t, message: error }) : null,
+        !error && meta && meta.pending ? h('div', { className: 'dsh-autofit-section-desc', role: 'status' }, fmt(t, 'tabPending', { count: meta.pending }),
+          meta.paged ? h('button', { type: 'button', className: 'dsh-autofit-btn', onClick: () => void reloadCatalog() }, t('tabRefreshPages')) : null) : null,
         detail ? h(CatalogDetail, { t, item: detail, sourceId, source: sources && sources.get(detail.chosenSource), onClose: () => setDetail(null) }) : null,
         sourcesOpen ? h(SourcesPanel, { t, onClose: closeSources, onChanged: reloadCatalog }) : null,
         h('div', { className: 'dsh-autofit-cards' }, items.map((it) => h('div', { key: it.key ?? it.name, className: 'dsh-autofit-card' },
           h('button', { type: 'button', className: 'dsh-autofit-card-open', title: t('detailOpen'), onClick: () => setDetail(it) },
             h('span', { className: 'dsh-autofit-card-title' }, pickText(it.title) || it.name)),
           h('div', { className: 'dsh-autofit-card-meta' }, h('code', null, it.spec), it.category ? h('span', { className: 'dsh-autofit-chip' }, it.category) : null,
+            sort === 'updated' ? h('span', null, dateLabel(it.updatedAt)) : null,
             it.stars != null ? h('span', null, `★ ${it.stars}`) : null, radarChip(t, it.radar), ...sourceChips(t, it, sources)),
           h('div', { className: 'dsh-autofit-card-desc' }, pickText(it.description)),
           h('div', { className: 'dsh-autofit-card-foot' },
             h('button', { type: 'button', className: 'dsh-autofit-btn', onClick: () => setDetail(it) }, t('detailOpen')),
             catalogInstall(t, it, sourceId, sources && sources.get(it.chosenSource)))))),
         loading ? h('div', { className: 'dsh-autofit-progress' }, h('span', { className: 'dsh-autofit-spinner', 'aria-hidden': 'true' }), h('div', { className: 'dsh-autofit-progress-text' }, t('tabLoading'))) : null,
-        !loading && !error && !items.length ? h('div', { className: 'dsh-autofit-section-desc' }, t('tabEmpty')) : null,
+        !loading && !error && !items.length && !(meta && meta.pending) ? h('div', { className: 'dsh-autofit-section-desc' }, t('tabEmpty')) : null,
         !loading && items.length < total ? h('div', { className: 'dsh-autofit-actions' }, h('button', { type: 'button', className: 'dsh-autofit-btn', onClick: () => void load(q, items.length) }, t('tabMore'))) : null)
     }
 

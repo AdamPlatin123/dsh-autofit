@@ -333,7 +333,12 @@ test('pages share matching rows, but sorting, pagination and returned facet obje
   first.facets.sources.who = 999
   first.facets.radar.none = 999
   const next = queryCatalog(ix, { ...request, offset: 1, limit: 2, sort: 'updated' })
-  assert.deepEqual(names(next), ['delta-ui', 'epsilon'])
+  assert.deepEqual(names(next), ['alpha-chart', 'epsilon'], 'the selected market dates delta-ui and leaves alpha-chart undated')
+  assert.equal(next.items[0].updatedAt, null)
+  const recent = queryCatalog(ix, { ...request, offset: 0, limit: 3, sort: 'updated' })
+  assert.deepEqual(recent.items.map(i => [i.name, i.updatedAt]), [['delta-ui', 200], ['alpha-chart', null], ['epsilon', null]])
+  const original = queryCatalog(ix, { q: 'alpha', sort: 'updated' })
+  assert.equal(original.items[0].updatedAt, 300, 'the unfiltered result retains the date from awesome')
   assert.equal(next.total, 3)
   assert.equal(next.facets.categories.ui, 2)
   assert.equal(next.facets.sources.who, 3)

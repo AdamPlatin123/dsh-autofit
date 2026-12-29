@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { setImmediate } from 'node:timers/promises'
 import { monitorMarkets, renderSummary } from '../scripts/monitor-markets.mjs'
+import { PRESETS } from '../lib/sources/presets.js'
 
 const preset = i => ({ id: `preset-${i}`, repo: `org/market-${i}`, url: `https://markets.example/${i}`, format: 'format1' })
 const github = url => url.startsWith('https://api.github.com/repos/')
@@ -12,6 +13,7 @@ const plugin = (name, version = '1.0.0', publishTimestamp = 101) =>
   ({ name, description: 'private description', versions: [{ version, publishTimestamp, source: { type: 'npm' } }] })
 const index = (...plugins) => Response.json({ format: 1, plugins }, { headers: { etag: '"catalog"' } })
 const one = { presets: [preset(1)], asOf: '2026-01-01', limit: 1 }
+const numbered = n => Array.from({ length: n }, (_, i) => plugin('plugin-' + i))
 
 test('stars-only resolves public GitHub presets once and never requests an index', async () => {
   const calls = []
@@ -66,6 +68,75 @@ test('a higher ranking duplicate wins and missing coverage fails instead of lowe
   assert.equal(result.rows[0].repo, preset(2).repo)
   assert.equal(result.ok, false)
   assert.match(renderSummary(result), /目录正常 1\/2/)
+})
+
+test('a cold PR uses the verified count for the same market, never for a replacement URL', async () => {
+  const go = PRESETS.find(p => p.id === 'ccch1mneyyy')
+  const run = p => monitorMarkets({ presets: [p], limit: 1, asOf: '2026-12-29',
+    fetch: async url => github(url) ? stars(1) : index(plugin('one')) })
+  const result = await run(go)
+  assert.equal(result.ok, false)
+  assert.equal(result.rows[0].error, 'coverage-drop')
+  assert.equal(result.rows[0].previousCount, 301)
+  assert.equal(result.rows[0].delta, -300)
+  assert.match(renderSummary(result), /2026-12-28 的实测记录/)
+  const other = await run({ ...go, url: 'https://example.com/new-index.json' })
+  assert.equal(other.ok, true)
+  assert.equal(other.rows[0].delta, null)
+})
+
+test('a parser change re-reads content and a large coverage loss cannot poison the next baseline', async () => {
+  const tags = []
+  const run = (reader, items, previous) => monitorMarkets({ ...one, reader, previous, fetch: async (url, init) => {
+    if (github(url)) return stars(20)
+    tags.push(init.headers['if-none-match'])
+    if (!items) return new Response(null, { status: 304 })
+    return Response.json({ format: 1, plugins: items }, { headers: { etag: '"' + reader + '"' } })
+  } })
+  const first = await run('v1', numbered(60))
+  const drop = await run('v2', [...numbered(40), ...numbered(19), { name: 'private-meta' }], first.cache)
+  assert.equal(drop.ok, false)
+  assert.equal(drop.rows[0].error, 'coverage-drop')
+  assert.equal(drop.rows[0].delta, -20)
+  assert.equal(drop.rows[0].recovered, false)
+  assert.deepEqual(drop.rows[0].summary.skippedBy, { duplicate: 19, 'no-valid-version': 1 })
+  assert.deepEqual(Object.values(drop.cache.markets)[0].good, Object.values(first.cache.markets)[0].good)
+  assert.match(renderSummary(drop), /上次成功可读 60 条，跳过 0 条。本次可读 40 条，跳过 20 条/)
+  assert.match(renderSummary(drop), /跳过原因 .duplicate. × 19、.no-valid-version. × 1/)
+  assert.doesNotMatch(renderSummary(drop) + JSON.stringify(drop.cache), /private-meta|private description/)
+  const rejected = await run('v2', null, drop.cache)
+  assert.equal(rejected.ok, false, 'a 304 without a matching reader is not a recovery')
+  const fixed = await run('v2', [...numbered(61), plugin('plugin-0')], rejected.cache)
+  assert.equal(fixed.ok, true)
+  assert.equal(fixed.rows[0].recovered, true)
+  assert.equal(fixed.rows[0].delta, 1)
+  const cached = await run('v2', null, fixed.cache)
+  assert.equal(cached.ok, true)
+  assert.match(renderSummary(cached), /跳过原因 .duplicate. × 1/)
+  assert.deepEqual(tags, [undefined, undefined, undefined, undefined, '"v2"'])
+})
+
+test('a small catalog or a modest shrink is not treated as a collapse', async () => {
+  const run = (n, previous) => monitorMarkets({ ...one, previous, fetch: async url => github(url) ? stars(1) : index(...numbered(n)) })
+  for (const [before, after] of [[20, 1], [61, 41]]) {
+    const recent = await run(after, (await run(before)).cache)
+    assert.equal(recent.ok, true)
+    assert.equal(recent.rows[0].delta, after - before)
+  }
+})
+
+test('all rejected community offers show screening reasons without becoming a successful baseline', async () => {
+  const doc = JSON.parse(readFileSync(new URL('./fixtures/sources/community/brade-registry.json', import.meta.url)))
+  doc.repos[0].risk_tier = 'risk'
+  const result = await monitorMarkets({
+    ...one, presets: [{ ...preset(1), format: 'brade-registry' }],
+    fetch: async url => github(url) ? stars(1) : Response.json(doc),
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.rows[0].error, 'empty')
+  assert.equal(Object.values(result.cache.markets)[0].good, undefined)
+  assert.match(renderSummary(result), /screening-blocked. × 1/)
+  assert.doesNotMatch(renderSummary(result), /无日期示例|private|undefined/)
 })
 
 test('conditional requests reuse only successful summaries, failures preserve the last good baseline', async () => {

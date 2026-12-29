@@ -90,6 +90,70 @@ test('BingLing reads a single plugin command and rejects risky or non-plugin ent
   assert.deepEqual(offerings.map((o) => o.install.spec), ['github:Example/dsh-search'])
 })
 
+test('BingLing accepts repeated profile instructions only for the exact same target', () => {
+  const doc = fixture('bingling-market')
+  const { install } = doc.plugins[0]
+  const command = (spec) => `dsh plugin --profile desktop add ${spec}`
+  const spec = 'dsh-search@1.3.0'
+  install.commands = [add(spec), command(spec), 'git clone https://github.com/Example/dsh-search']
+  const [one] = read(doc).offerings
+  assert.equal(one.install.spec, spec)
+  assert.equal(one.install.pinned, true)
+  for (const other of [
+    command('dsh-search@1.3.1'), command('dsh-search'), command('github:Example/dsh-search'),
+    command(spec + ' --ignore-scripts'), 'dsh plugin --profile=desktop add dsh-other',
+    ' dsh plugin add dsh-other', command('dsh-other') + ' && npm install', null,
+  ]) {
+    install.commands = [add(spec), other]
+    assert.deepEqual(read(doc).skippedBy, { 'invalid-source': 1 })
+  }
+})
+
+test('BingLing keeps a matching versioned GitHub release as a tarball, never an npm target', () => {
+  const doc = fixture('bingling-market')
+  const { install } = doc.plugins[0]
+  const root = 'https://github.com/Example/dsh-search/releases/download/'
+  const url = root + 'v1.3.0/dsh-search-1.3.0.tgz'
+  install.commands = [add(url)]
+  const [one] = read(doc).offerings
+  assert.deepEqual(one.install, { kind: 'tarball', spec: url, registry: null, pinned: true, repairable: false })
+  assert.equal(one.version, '1.3.0')
+  assert.equal(one.repo, 'example/dsh-search')
+  for (const other of [
+    url.replace('Example/', 'another/'), url.replace('github.com/', 'github.com.invalid/'),
+    url.replace('/dsh-search/', '/other/'), url.replace('v1.3.0/', 'latest/'),
+    url.replace('v1.3.0/', '1.2.3/'), url.replace('dsh-search-', 'other-'),
+    root + 'v1.3.0/../dsh-search-1.3.0.tgz', url + '?download=1', url + '#other', url + '.exe',
+  ]) {
+    install.commands = [add(other)]
+    assert.equal(read(doc).offerings.length, 0, other)
+  }
+  install.commands = [add(url)]
+  install.risky = true
+  assert.deepEqual(read(doc).skippedBy, { 'screening-blocked': 1 })
+})
+
+test('BingLing applies runtime engines to this host without turning development ranges into gates', () => {
+  const doc = fixture('bingling-market')
+  const { install } = doc.plugins[0]
+  install.dshEngines = '^0.2.1-rc.0'
+  for (const source of ['peer-dep', 'dev-dep', undefined]) {
+    install.dshEnginesSource = source
+    assert.equal(read(doc).offerings[0].engines, null)
+  }
+  install.dshEnginesSource = 'engines'
+  const [blocked] = read(doc).offerings
+  assert.equal(blocked.engines, install.dshEngines)
+  assert.equal(blocked.compatible, false)
+  assert.equal(readCommunity(doc, { sourceId: 'test' }).offerings[0].compatible, undefined)
+  install.dshEngines = '>=0.2.1-rc.5'
+  assert.equal(read(doc).offerings[0].compatible, undefined)
+  install.dshEngines = 'invalid'
+  assert.equal(read(doc).offerings[0].compatible, false)
+  install.dshEngines = 9
+  assert.equal(read(doc).offerings.length, 0)
+})
+
 test('Brade uses only a screened DSH plugin and the confirmed name and exact registry version', () => {
   const doc = fixture('brade-registry')
   const [one] = doc.repos

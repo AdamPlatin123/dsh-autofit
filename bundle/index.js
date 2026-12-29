@@ -36,7 +36,7 @@ import { parseMarketIntent } from '../lib/market-button.js'
 import { autofix, autofitPipeline, testedSpec } from '../lib/autofix/index.js'
 import { randomUUID } from 'node:crypto'
 import { installedReport } from '../lib/targets/installed.js'
-import { installWatcher } from '../lib/watch.js'
+import { installWatcher, installedTrialSummary } from '../lib/watch.js'
 import { applyGoStatus } from '../lib/targets/go.js'
 import { dshPackageDir } from '../lib/describe.js'
 import { probe } from '../lib/probe/index.js'
@@ -259,6 +259,21 @@ export function apply(ctx) {
     return run
   }
 
+  // Large JSON catalogs can take hundreds of MB to decode. Share a bounded queue across
+  // windows, catalog requests and forced refreshes. Each source also has its own in-flight lock.
+  const waitingForSlot = []
+  let activeLoads = 0
+  async function withSourceSlot(read) {
+    if (activeLoads < 3) activeLoads++
+    else await new Promise(resolve => waitingForSlot.push(resolve))
+    try { return await read() }
+    finally {
+      const next = waitingForSlot.shift()
+      if (next) next()
+      else activeLoads--
+    }
+  }
+
   /** Load one source unless its last load is still fresh. Never rejects: loadSource answers failures as data. */
   function loadOne(source, { force = false, log } = {}) {
     const prev = catalog.states.get(source.id)
@@ -267,18 +282,30 @@ export function apply(ctx) {
     const scope = marketScope
     const market = source.kind === 'host-market' ? scope?.pluginMarket : null
     const version = hostVersion() ?? undefined
-    const active = () => marketScope === scope && catalog.states.get(source.id)?.loading === loading
+    const active = () => (source.kind !== 'host-market' || marketScope === scope) && catalog.states.get(source.id)?.loading === loading
+    // A cold client's first available snapshot may come from disk. Until its HTTP
+    // validation finishes it is browse-only, even if it was previously trusted.
+    const onCache = ({ meta, offerings, radar }) => {
+      if (!active() || prev) return
+      Object.assign(catalog.states.get(source.id), {
+        meta: { ...meta, state: 'stale' }, offerings, radar, gen: ++catalog.gen,
+      })
+    }
     // Native HTTP and Git indexes share the Host's validated, cached document. A native error
     // must never trigger a separate HTTP/Git download. Older list-only services still support HTTP.
-    const loading = Promise.resolve().then(() => typeof market?.search === 'function'
-      ? loadHostMarket(source, market, { hostVersion: version, refresh: force, active })
-      : loadSource(source, { dataDir: dataDir(), hostVersion: version }))
-      .then((r) => {
-        // A 304 validates what was on disk, not necessarily the snapshot this process indexed.
-        const same = r.reusedFrom && prev?.meta?.okAt === r.reusedFrom && prev.meta.url === r.meta.url &&
-          prev.meta.hostVersion === r.meta.hostVersion && prev.meta.etag === r.meta.etag && !prev.meta.partial
-        return { kind: source.kind, at: Date.now(), meta: r.meta, offerings: same ? prev.offerings : r.offerings ?? null,
-          radar: same ? prev.radar : r.radar ?? null, gen: same ? prev.gen : ++catalog.gen }
+    const loading = Promise.resolve().then(() => withSourceSlot(() => {
+      if (!active()) return null // removed while waiting for a slot
+      return typeof market?.search === 'function'
+        ? loadHostMarket(source, market, { hostVersion: version, refresh: force, active })
+        : loadSource(source, { dataDir: dataDir(), hostVersion: version, previous: prev, onCache })
+    })).then((r) => {
+        if (!r) return null
+        // Identical timestamps do not prove that a disk snapshot belongs to this process.
+        const original = prev ?? catalog.states.get(source.id)
+        const same = original && r.reusedFrom != null && r.reusedFrom === original.meta?.okAt &&
+          (r.offerings ? r.offerings === original.offerings : r.radar === original.radar)
+        return { id: source.id, kind: source.kind, at: Date.now(), meta: r.meta, offerings: r.offerings ?? null,
+          radar: r.radar ?? null, gen: same ? original.gen : ++catalog.gen }
       })
       .catch((err) => {
         log?.warn?.(`dsh-autofit: source ${source.id} failed to load: ${err?.message ?? err}`)
@@ -287,7 +314,7 @@ export function apply(ctx) {
       })
       .then((next) => {
         // A disabled or superseded source must not reappear after an in-flight reload.
-        if (catalog.states.get(source.id)?.loading === loading) catalog.states.set(source.id, next)
+        if (next && active()) catalog.states.set(source.id, next)
         return next
       })
     catalog.states.set(source.id, { ...(prev ?? {}), kind: source.kind, address: source.urls?.[0], loading })
@@ -298,10 +325,10 @@ export function apply(ctx) {
    * Load every enabled source (`force` reloads them), merge and index.
    * @returns `{ index, rows, source, radarAt }`: rows = per-source status, source = URL of the top source with data.
    */
-  async function loadCatalog({ force = false, log } = {}) {
+  async function loadCatalog({ force = false, progressive = false, log } = {}) {
     const generation = catalog.configGen
     const config = await sourceConfig()
-    if (generation !== catalog.configGen) return loadCatalog({ force, log })
+    if (generation !== catalog.configGen) return loadCatalog({ force, progressive, log })
     const enabled = config.filter((s) => s.enabled !== false && (offersPlugins(s) || s.kind === 'radar-overlay'))
     const waits = []
     for (const s of enabled) {
@@ -311,8 +338,14 @@ export function apply(ctx) {
       if (force || !Number.isFinite(catalog.states.get(s.id)?.at)) waits.push(load)
       else load.catch(() => {})
     }
-    await Promise.all(waits)
-    if (generation !== catalog.configGen) return loadCatalog({ log })
+    // Older clients and explicit refreshes still wait for a complete result.
+    if (progressive && waits.length && !force) {
+      let timer
+      try {
+        await Promise.race([Promise.all(waits), new Promise(resolve => { timer = setTimeout(resolve, 400) })])
+      } finally { clearTimeout(timer) }
+    } else await Promise.all(waits)
+    if (generation !== catalog.configGen) return loadCatalog({ progressive, log })
     // Drop the data of sources that are gone or disabled (a disabled 20k-entry index would otherwise stay in memory).
     for (const key of catalog.states.keys()) if (!enabled.some((s) => s.id === key)) catalog.states.delete(key)
     const plugin = enabled.filter(offersPlugins)
@@ -322,10 +355,11 @@ export function apply(ctx) {
     if (!catalog.merged || catalog.merged.sig !== sig) {
       const merged = mergeCatalog(plugin.map((s) => ({ id: s.id, trust: s.trust, offerings: catalog.states.get(s.id)?.offerings ?? [] })), { radar: radar?.radar ?? null })
       const generations = new Map(plugin.map(s => [s.id, catalog.states.get(s.id)?.gen]))
-      catalog.merged = { sig, index: buildIndex(merged.items), generations }
+      catalog.merged = { sig, revision: randomUUID(), index: buildIndex(merged.items), generations }
     }
     const top = plugin.map((s) => catalog.states.get(s.id)?.meta).find((m) => m?.url && m.count > 0)
-    return { index: catalog.merged.index, merged: catalog.merged, config, rows: sourceStatus(config, catalog.states), source: top?.url ?? null, radarAt: radar?.meta?.generatedAt ?? null }
+    const pending = enabled.filter(s => catalog.states.get(s.id)?.loading).length
+    return { index: catalog.merged.index, merged: catalog.merged, config, pending, rows: sourceStatus(config, catalog.states), source: top?.url ?? null, radarAt: radar?.meta?.generatedAt ?? null }
   }
 
   /** The 0.4.0 view of the current merge (legacyView), computed once per merge. */
@@ -465,10 +499,15 @@ export function apply(ctx) {
       try { intent = parseMarketIntent(spec) } catch { return invalid() }
       if (!intent) return invalid()
       // Resolve only against the user's active catalog. A hand-off cannot add, refresh or trust a source.
-      let preset
-      try { preset = presetStatus(await sourceConfig()).find(p => p.id === intent.presetId) }
+      let preset, config
+      try {
+        config = await sourceConfig()
+        preset = presetStatus(config).find(p => p.id === intent.presetId)
+      }
       catch { return { error: json(failure('autofit/sources-unavailable', 'Cannot read the configured market sources.'), 409) } }
       if (!preset?.sourceId) return { error: json(failure('autofit/unknown-source', 'Add this market in Sources and open its catalog first.'), 409) }
+      if (config.find(s => s.id === preset.sourceId)?.enabled === false)
+        return { error: json(failure('autofit/inactive-source', 'This catalog source is not active.'), 409) }
       const stale = () => ({ error: json(failure('autofit/stale-offer', 'Refresh the catalog and select one exact offer from this source.'), 409) })
       let key = null
       for (const item of catalog.merged?.index.items ?? []) {
@@ -502,12 +541,12 @@ export function apply(ctx) {
   const watcher = installWatcher({
     profileDir: where.profileDir, dataDir: dataDir(), hostVersion: hostVersion(),
     warn: message => log?.warn?.(`dsh-autofit: ${message}`),
-    run(spec) {
+    run(spec, expected) {
       if ([...jobs.values()].some(j => j.status === 'queued' || j.status === 'running')) return { busy: true }
       return exclusive(async () => {
         try {
           return summarize(await probe(spec, {
-            bin: dshLauncher(), env: trialEnv(), pnpm: where.packageManager, phase: 'install', browser: false,
+            bin: dshLauncher(), env: trialEnv(), pnpm: where.packageManager, phase: 'install', browser: false, expected,
           }))
         } catch (error) { return { verdict: 'infra-fail', error: text(error.message, 600) } }
       })
@@ -571,7 +610,7 @@ export function apply(ctx) {
           const item = await watcher.resolveInstalled(input.expected.dependencyName ?? input.expected.name, input.expected.version)
           if (item?.fingerprint !== input.expected.fingerprint)
             return json(failure('autofit/unknown-origin', 'Installed package changed while the trial was running.'), 409)
-          return json({ ok: true, value: summarize(out.value) })
+          return json({ ok: true, value: installedTrialSummary(item, summarize(out.value)) })
         }
         const value = { ...summarize(out.value), requestedSpec: input.spec }
         if (value.verdict === 'fail') value.repairSpec = testedSpec(input.spec, value.L1.describe)
@@ -584,6 +623,7 @@ export function apply(ctx) {
         }
         return json({ ok: true, value })
       } catch (error) {
+        if (input.expected || input.current) return json(failure('autofit/check-failed', 'The installed package could not be checked.'), 500)
         return json(failure('autofit/check-failed', text(error?.message ?? error, 1200) ?? 'The trial failed to start.', { launcher: dshLauncher() }), 500)
       }
     },
@@ -612,12 +652,16 @@ export function apply(ctx) {
       // Without the new fields this is the 0.4.0 request: every enabled source, sorted by stars. Without `itemKeys`
       // the client may be 0.4.0 (cards keyed by name, jobs started without a source id): it gets one item per name
       // and no browse-only offers (catalog.js legacyView).
-      const req = catalogRequest(await body(request))
+      const payload = await body(request)
+      const req = catalogRequest(payload)
+      const progressive = req.itemKeys && payload?.progressive === true
       try {
-        const c = await loadCatalog({ log })
-        const down = catalogUnavailable(c.rows)
+        const c = await loadCatalog({ log, progressive })
+        const down = progressive && c.pending ? null : catalogUnavailable(c.rows)
+        // Do not append a different snapshot halfway through a list.
+        if (progressive && req.offset && payload.revision !== c.merged.revision) req.offset = 0
         if (down) return json(failure('autofit/catalog-unavailable', down, { sourceStatus: c.rows }), 502)
-        const chip = chipPredicate(req, installedNames())
+        const chip = typeof req.installed === 'boolean' ? chipPredicate(req, installedNames()) : null
         const legacy = req.itemKeys ? null : legacyItems(c)
         const now = Date.now()
         const ready = id => sourceReady(catalog.states.get(id), now)
@@ -627,6 +671,7 @@ export function apply(ctx) {
           offset: req.offset, limit: req.limit, predicate, disableSourceProjection: !!legacy,
         })
         return json({ ok: true, value: {
+          ...(progressive && { pending: c.pending, revision: c.merged.revision }),
           total: r.total, items: r.items.map(item => {
             const row = wireItem(item)
             if (!ready(row.chosenSource)) row.stale = true
@@ -698,7 +743,11 @@ export function apply(ctx) {
         try {
           await saveSourceConfig(dataDir(), next)
           invalidateConfig()
-          for (const s of next) if (s.enabled === false) catalog.states.delete(s.id) // free a disabled source now
+          const keep = new Set(next.filter(s => s.enabled !== false).map(s => s.id))
+          for (const id of catalog.states.keys()) if (!keep.has(id)) {
+            catalog.states.delete(id)
+            catalog.merged = null
+          }
           return json({ ok: true, value: await sourcesValue() })
         } catch (error) {
           return json(failure('autofit/sources-save-failed', text(error?.message ?? error, 800)), 500)

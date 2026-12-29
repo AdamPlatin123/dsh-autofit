@@ -1,10 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
-import { installWatcher } from '../lib/watch.js'
+import { installWatcher, installedTrialSummary } from '../lib/watch.js'
 
 const success = { value: { verdict: 'installed', host: { version: '0.3.0-rc.3' } } }
 function setup(t, run = async () => success) {
@@ -158,6 +159,28 @@ test('installed checks pin the requested profile version and never replace git w
   }
 })
 
+test('a new profile registry invalidates a queued directory trial and prior background evidence', async t => {
+  const { deps, calls, put, profileDir, set, watcher } = setup(t, (_, n) => n === 1 ? { busy: true } : success)
+  const config = path.join(profileDir, '.npmrc')
+  const redirect = () => writeFileSync(config, 'registry=https://private.example/\n')
+  await watcher.tick()
+  deps({ p: 'file:../source' })
+  set('1.0.0')
+  put('../source', { name: 'p', version: '1.0.0' })
+  await watcher.tick()
+  assert.equal(calls.length, 1)
+  redirect()
+  await watcher.tick()
+  assert.equal(calls.length, 1)
+  assert.equal(await watcher.status('p'), null)
+  rmSync(config)
+  await watcher.tick()
+  assert.equal(calls.length, 2)
+  assert.equal((await watcher.status('p')).verdict, 'installed')
+  redirect()
+  assert.equal(await watcher.status('p'), null)
+})
+
 test('manual checks keep verified npm aliases and pinned Git addresses, never background-download them', async t => {
   const { deps, set, put, watcher, calls } = setup(t)
   const commit = 'a'.repeat(40)
@@ -256,14 +279,106 @@ test('file URLs resolve escaped paths, archives must still exist and change with
   const archive = path.join(dataDir, 'plugin.tar.gz')
   deps({ p: 'file:../plugin.tar.gz' })
   assert.equal(await watcher.resolveInstalled('p', '1.0.0'), null)
-  writeFileSync(archive, 'first')
+  const pack = manifest => {
+    put('../package', manifest)
+    execFileSync('tar', ['-czf', path.basename(archive), 'package'], { cwd: dataDir })
+  }
+  writeFileSync(archive, 'not a tarball')
+  assert.equal(await watcher.resolveInstalled('p', '1.0.0'), null)
+  for (const manifest of [{ name: 'q', version: '1.0.0' }, { name: 'p', version: '2.0.0' },
+    { name: 'p', version: '1.0.0', extra: 'a'.repeat(1024 * 1024) }]) {
+    pack(manifest)
+    assert.equal(await watcher.resolveInstalled('p', '1.0.0'), null)
+  }
+  pack({ name: 'p', version: '1.0.0' })
   await watcher.tick()
   assert.deepEqual(calls, [])
   const first = await watcher.resolveInstalled('p', '1.0.0')
   assert.equal(first.spec, archive)
-  writeFileSync(archive, 'replacement')
+  pack({ name: 'p', version: '1.0.0', extra: 'replacement' })
   assert.notEqual((await watcher.resolveInstalled('p', '1.0.0')).fingerprint, first.fingerprint)
   rmSync(archive)
   assert.equal(await watcher.resolveInstalled('p', '1.0.0'), null)
   assert.equal((await watcher.snapshotInstalled('p', '1.0.0')).origin, 'archive')
+})
+
+test('an installed public npm archive keeps the exact HTTPS target independently of the default registry', async t => {
+  const { deps, calls, put, make } = setup(t)
+  const watcher = make({ env: { NPM_CONFIG_REGISTRY: 'https://private.example/' } })
+  await watcher.tick()
+  const url = 'https://registry.npmjs.org/@team/p/-/p-1.2.3.tgz'
+  const pkg = { name: '@team/p', version: '1.2.3' }
+  put('node_modules/@team/p', pkg)
+  const resolve = () => watcher.resolveInstalled(pkg.name, pkg.version)
+  for (const wrong of [url + '?key=secret', url.replace('/p-', '/other-'), url.replace('1.2.3', '1.2.4'),
+    url.replace('registry.', 'user:secret@registry.'), url.replace('@team', '@other')]) {
+    deps({ [pkg.name]: wrong })
+    assert.equal(await resolve(), null)
+  }
+  deps({ [pkg.name]: url })
+  await watcher.tick()
+  assert.deepEqual(calls, [])
+  assert.equal((await resolve()).spec, url)
+  assert.equal((await watcher.snapshotInstalled(pkg.name, pkg.version)).origin, 'npm-archive')
+  put('node_modules/@team/p', { ...pkg, _resolved: url.replace('@team', '@other') })
+  assert.equal(await resolve(), null)
+  deps({ [pkg.name]: '1.2.3' })
+  assert.equal(await make().resolveInstalled(pkg.name, pkg.version), null)
+})
+
+test('registry routing includes user config, aliases and scoped environment keys', async t => {
+  const { deps, make, put, dataDir, profileDir } = setup(t)
+  deps({ '@my/alias': 'npm:@team/p@^1', q: '*' })
+  put('node_modules/@my/alias', { name: '@team/p', version: '1.0.0' })
+  put('node_modules/q', { name: 'q', version: '1.0.0' })
+  const mirror = 'https://private.example/'
+  const config = path.join(dataDir, '.npmrc')
+  writeFileSync(config, '@team:registry=' + mirror)
+  for (const env of [{ HOME: dataDir }, { NPM_CONFIG_USERCONFIG: config },
+    { 'npm_config_@team:registry': mirror }, { 'pnpm_config_@my:registry': mirror }]) {
+    const watcher = make({ env })
+    assert.equal(await watcher.resolveInstalled('@my/alias', '1.0.0'), null)
+    assert.equal((await watcher.resolveInstalled('q', '1.0.0')).spec, 'q@1.0.0')
+  }
+  const yaml = path.join(profileDir, 'pnpm-workspace.yaml')
+  writeFileSync(yaml, '"@my:registry": "' + mirror + '"\n')
+  assert.equal(await make().resolveInstalled('@my/alias', '1.0.0'), null)
+  writeFileSync(yaml, 'registry: "https://registry.npmjs.org/"\n')
+  assert.equal((await make().resolveInstalled('@my/alias', '1.0.0')).spec, '@my/alias@npm:@team/p@1.0.0')
+})
+
+test('installed trial summaries keep evidence and avoid original paths and credentials, even from previous caches', async t => {
+  const { deps, put, set, make, dataDir } = setup(t)
+  const privatePath = path.join(dataDir, 'private-source')
+  const identity = { name: 'p', version: '1.0.0' }
+  const log = privatePath + ' https://private.example/?token=secret'
+  const raw = {
+    spec: privatePath, durationMs: 43, verdict: 'installed', codes: ['client-load', log], host: { version: '0.3.0-rc.3' },
+    L1: { status: 'installed', logTail: log, describe: { ...identity, profileImpact: { level: 'high' }, notes: [log] } },
+    L2: { host: { status: 'clean', logTail: log }, client: { status: 'failed', failures: [{ error: log }] } },
+  }
+  const alias = installedTrialSummary({ ...identity, dependencyName: 'alias' }, raw)
+  assert.equal(alias.spec, 'alias@1.0.0')
+  assert.equal(alias.L1.describe.profileImpact.level, 'high')
+  assert.equal(alias.L2.client.status, 'failed')
+  assert.deepEqual(alias.codes, ['client-load'])
+  let recorded
+  const watcher = make({ run(spec, expected) { recorded = { spec, expected }; return { value: raw } } })
+  await watcher.tick()
+  deps({ p: 'file:../private-source' })
+  put('../private-source', identity)
+  set('1.0.0')
+  await watcher.tick()
+  assert.deepEqual(recorded, { spec: privatePath, expected: identity })
+  const folder = path.join(dataDir, 'checks')
+  const file = path.join(folder, readdirSync(folder, { recursive: true }).find(file => file.endsWith('.json')))
+  const stored = JSON.parse(readFileSync(file, 'utf8'))
+  const noLeak = value => assert.doesNotMatch(JSON.stringify(value), /secret|private-source|private\.example|node_modules/)
+  noLeak(stored)
+  noLeak(alias)
+  writeFileSync(file, JSON.stringify({ ...stored, result: { ...raw, at: stored.result.at } }))
+  noLeak(await watcher.status('p'))
+  const list = await watcher.list()
+  noLeak(list)
+  assert.equal(list.p.spec, 'p@1.0.0')
 })

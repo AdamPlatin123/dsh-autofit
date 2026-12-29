@@ -4,7 +4,7 @@ DSH 插件适配工具。升级前可以离线对比声明，安装前可以在�
 
 [版本覆盖、证据与验证方法](docs/compatibility.md) · [逐标签记录](lib/contracts.json)
 
-**当前分支为 0.6.0-rc.1 候选版**。直接从 npm 安装得到的是已发布版本。本文的跨版本预检、官方市场联动增强、安装后现场检查和 DSH Go 面板需使用候选包。组合包声明的 DSH 下限为 `0.1.5-0`，具体入口依赖宿主能力。更早版本仍可用离线命令分析。
+**当前分支为 0.6.0-rc.2 候选版**。直接从 npm 安装得到的是已发布版本。本文的跨版本预检、官方市场联动增强、安装后现场检查和 DSH Go 面板需使用候选包。组合包声明的 DSH 下限为 `0.1.5-0`，具体入口依赖宿主能力。更早版本仍可用离线命令分析。
 
 [官方市场与前十个社区来源](docs/markets.md) · [网站接入「用 Autofit 安装」](docs/market-button.md) · [DSH Go](docs/DSH-Go.md)
 
@@ -111,7 +111,8 @@ r.codes            // 诊断码，供修复阶梯使用：schema-additional-prop
 
 - 以 [DSH 源码快照](lib/contracts.json) 中的确切标签判断安装门槛。最早观察到 `0.1.7-rc.1` 检查 DSH peer，`0.2.1-alpha.4` 开始优先检查 `engines.dsh`。未收录版本保留未知状态。运行时的入口仍按实际可用服务和插槽注册。
 - L1 要求目标包已经被选为 profile 里的插件层。宿主退出、目标不明或缺少必要的客户端验证时，不能认定已通过。旧格式分阶段试装记录需要重新执行安装阶段。
-- 启动时只记基线，之后每 60 秒对比直接依赖的声明和实际版本。普通 npm 依赖按精确版本试装，目录和本地压缩包按原路径处理。远程 Git、别名、工作区等无法可靠复现的来源跳过。后台只做 L1，可能产生下载。用 `DSH_AUTOFIT_BACKGROUND=off` 启动 DSH 可关闭。后台不主动查询新版本或自动升级。
+- 启动时只记基线，之后每 60 秒对比直接依赖的声明和实际版本。后台只对来源可复核的普通 npm 依赖和本地目录发起试装，使用实际安装版本或原目录。遇到自定义 registry、别名、Git、归档或工作区会跳过。后台只做 L1，可能产生下载。用 `DSH_AUTOFIT_BACKGROUND=off` 启动 DSH 可关闭。后台不主动查询新版本或自动升级。
+- 在已安装详情里手动试装还支持可核实的 npm 别名、固定提交的 Git、精确的公共 npm 归档和本地压缩包。读取本地归档需要系统 `tar`，只读取 `package/package.json` 核对名称和版本。归档可能被同版本内容替换。无法核实时仍可查看现场状态。
 - 结果按 profile、宿主、Node、平台和包身份隔离。换版后隐藏旧结果。新版客户端与宿主配合时，同一安装任务只允许一个窗口执行。若 15 分钟仍无确认，需先到插件管理页核对结果。
 
 ## autofix：修复阶梯
@@ -171,9 +172,11 @@ npx dsh-autofit fix <插件 spec> [--allow-builds node-pty] [--json]
 
 **合并：** 同名且同一 GitHub 仓库的条目合成一张卡片，卡片上列出每个来源的报价；同名但仓库不同的分成几张卡片并标为冲突（不在 GitHub 上的 git / tarball 条目按安装地址单独成卡）；已经有别的来源收录的仓库，不再从「雷达收录的仓库」重复出现。来源按优先级排序（awesome 10、宿主市场 20 起、你添加的 30 起、雷达仓库 90、npm 95，可以改），卡片上安装的是优先级最高的来源给出的版本，标题、描述、分类也优先取它的。
 
-仅在来源地址和宿主版本匹配时复用目录缓存。npm 翻页中断时优先保留上一次完整结果。
+选择一个市场后切换到「最近更新」，会按该来源提供的日期排序，日期按 UTC 显示。缺少日期的条目排在后面。排序不改变安装目标和信任规则。
 
-**加载：** 原生市场复用宿主数据。其他来源单独加载、缓存在 `<DSH_HOME>/autofit/sources-cache/<id>.json`。成功后 30 分钟内不再请求；失败的来源（包括雷达）2 分钟后重试，期间继续用上次的缓存（状态 `stale`）。到期重新加载时目录请求不等它，先用手上的数据回答；只有从未加载成功过的来源会让请求等待。关掉的来源，数据立即从内存释放。只要有一个来源有数据，目录就能打开。普通下载限时 20 秒，用户索引限时 120 秒（含正文）、最大 128 MiB；你添加的索引不跟随重定向。来源设置保存在 `<DSH_HOME>/autofit/sources.json`。
+仅在来源地址和宿主版本匹配时复用目录缓存。来源返回 304 且 ETag 没变时，复用内存里的索引，避免重复读写整个文件。npm 翻页中断时优先保留上一次完整结果。
+
+**加载：** 原生市场复用宿主数据。其他来源单独加载、缓存在 `<DSH_HOME>/autofit/sources-cache/<id>.json`。成功后 30 分钟内不再请求；失败的来源（包括雷达）2 分钟后重试，期间继续用上次的缓存（状态 `stale`）。新版界面首次加载时给各来源 400 毫秒等待时间，先显示已有结果，再自动补全。多个窗口共享下载任务，最多同时加载 3 个来源。重启后读到的旧快照只供浏览，来源重新确认后才能发起安装。关掉的来源，数据立即从内存释放。只要有一个来源有数据，目录就能打开。普通下载限时 20 秒，用户索引限时 120 秒（含正文）、最大 128 MiB；你添加的索引不跟随重定向。来源设置保存在 `<DSH_HOME>/autofit/sources.json`。
 
 ### 信任模型
 
@@ -188,7 +191,7 @@ npx dsh-autofit fix <插件 spec> [--allow-builds node-pty] [--json]
 
 | 路径 | 请求 | 作用 |
 |---|---|---|
-| `/api/autofit/catalog` | `{ q?, offset?, limit?, sources?, category?, radar?, sort?, installed?, itemKeys? }` | 合并后的目录；0.4.0 的字段全部保留，另有 `facets`、`sourceStatus`，每个条目另有 `key`、`sources`、`chosenSource`、`install`、`conflict`、`trust` 等；不带 `itemKeys: true` 时按 0.4.0 客户端处理（见上文） |
+| `/api/autofit/catalog` | `{ q?, offset?, limit?, sources?, category?, radar?, sort?, installed?, itemKeys?, progressive?, revision? }` | 开启 `itemKeys` 和 `progressive` 会返回待加载数量 `pending` 与目录版本 `revision`，翻页传回版本，若有变化则从首页重新读取。0.4.0 的字段全部保留，另有 `facets`、`sourceStatus`，每个条目另有 `key`、`sources`、`chosenSource`、`install`、`conflict`、`trust` 等；不带 `itemKeys: true` 时按 0.4.0 客户端处理（见上文） |
 | `/api/autofit/sources/list` | `{}` | 来源列表与加载状态 |
 | `/api/autofit/sources/probe` | `{ url }` | 添加前预览一个索引（格式、条目数、npm/git 数量、与现有目录重复/冲突的数量） |
 | `/api/autofit/sources/presets` | `{ refreshStars? }` | 按星数排序的预设市场列表，每项带 `alreadyAdded` 和 `sourceId`（已添加时是对应来源的 id，否则 null） |

@@ -1,6 +1,6 @@
 {
   "name": "dsh-autofit",
-  "version": "0.6.0-rc.1",
+  "version": "0.6.0-rc.2",
   "description": "Trial DSH plugins in a temporary profile, compare version requirements offline, and retest targeted repairs before installing.",
   "keywords": [
     "dsh",

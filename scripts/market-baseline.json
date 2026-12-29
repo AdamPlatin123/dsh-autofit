@@ -1,0 +1,76 @@
+{
+  "asOf": "2026-12-28",
+  "reference": "https://github.com/AdamPlatin123/dsh-autofit/actions/runs/52375869188/job/162003606755",
+  "markets": [
+    {
+      "repo": "awesome-dsh-plugin/awesome-dsh-plugin",
+      "href": "https://awesome-dsh-plugin.com/plugins.json",
+      "format": "awesome-plugins",
+      "count": 16929,
+      "skipped": 1086
+    },
+    {
+      "repo": "dshplugin/dsh-plugin-hub",
+      "href": "https://api.dsh-plugin.org/plugins.zh.json",
+      "format": "hub-catalog",
+      "count": 7996,
+      "skipped": 24
+    },
+    {
+      "repo": "LivXue/dsh-plugin-shop",
+      "href": "https://livxue.github.io/dsh-plugin-shop/v1/index.json",
+      "format": "shop-pointer",
+      "count": 40921,
+      "skipped": 0
+    },
+    {
+      "repo": "bruc3van/awesome-dsh-plugin-pro",
+      "href": "https://raw.githubusercontent.com/bruc3van/awesome-dsh-plugin-pro/main/data/dsh-market-index.json",
+      "format": "format1",
+      "count": 3629,
+      "skipped": 0
+    },
+    {
+      "repo": "polang233/dsh-plugin-index",
+      "href": "https://dshopen.org/index.json",
+      "format": "format1",
+      "count": 1883,
+      "skipped": 0
+    },
+    {
+      "repo": "imsai-sh/awesome-deepseek-harness-plugins",
+      "href": "https://deepseek1024.com/api/v1/registry",
+      "format": "store1024-registry",
+      "count": 359,
+      "skipped": 141
+    },
+    {
+      "repo": "hikariming/dshfind",
+      "href": "https://api.dshfind.com/market/dsh-index.json",
+      "format": "format1",
+      "count": 13573,
+      "skipped": 0
+    },
+    {
+      "repo": "ccch1mneyyy/dsh-go-market",
+      "href": "https://ccch1mneyyy.github.io/dsh-go-market/index.json",
+      "format": "format1",
+      "count": 301,
+      "skipped": 0
+    },
+    {
+      "repo": "2BingLing/dsh-market",
+      "href": "https://raw.githubusercontent.com/2BingLing/dsh-market/master/data/plugins-lite.json",
+      "format": "bingling-market",
+      "count": 4767,
+      "skipped": 27166
+    },
+    {
+      "repo": "bradeGithub/DSH-Plugins-Marketplace",
+      "href": "https://raw.githubusercontent.com/bradeGithub/DSH-Plugins-Marketplace/main/registry.json",
+      "format": "brade-registry",
+      "count": 1157,
+      "skipped": 37655
+    }
+  ]
+}

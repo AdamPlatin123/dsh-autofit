@@ -594,3 +594,48 @@ test('market management shows the URL, refreshes a single index and requires exp
   await flush()
   assert.deepEqual(writes[2], { path: '/api/autofit/sources/set', body: { id: market.id, trust: 'browse' } })
 })
+
+test('catalog follows a pending first page, sorts within a market and never appends a replaced snapshot', async () => {
+  const timers = new Map(), queries = []
+  const cards = [marketOffer, { ...marketOffer, name: 'next', title: 'Next', key: 'n:next', updatedAt: 1735689600 }]
+  const { tab } = client((url, opts) => {
+    if (!url.endsWith('/catalog')) return reply({ ok: false })
+    queries.push(JSON.parse(opts.body))
+    const reset = queries.length > 2
+    return reply({ ok: true, value: {
+      items: [cards[reset ? 1 : 0]], total: 2, offset: 0, sourceStatus: [market],
+      pending: queries.length === 1 ? 1 : 0, revision: reset ? 'b' : 'a',
+    } })
+  }, null, {
+    setTimeout(fn, ms) { if (!ms) { fn(); return }; timers.set(fn, ms); return fn },
+    clearTimeout(fn) { timers.delete(fn) },
+    document: { documentElement: { lang: 'en' }, querySelector: () => ({}) },
+  })
+  tab()
+  await flush()
+  const view = tab()
+  assert.equal(queries[0].progressive, true)
+  assert.ok(findNode(view, 'div', 'tabPending'))
+  assert.equal(timers.size, 1)
+  const [follow] = timers.keys()
+  timers.delete(follow)
+  follow()
+  await flush()
+  const settled = tab()
+  assert.equal(findNode(settled, 'div', 'tabPending'), undefined)
+  assert.equal(queries[1].revision, 'a')
+  findNode(settled, 'button', 'tabMore').props.onClick()
+  await flush()
+  assert.equal(queries[2].offset, 1)
+  assert.equal(findNode(tab(), 'span', 'Tool'), undefined)
+  assert.ok(findNode(tab(), 'span', 'Next'))
+  const sort = findNode(tab(), 'option', 'tabSortRecent')
+  assert.equal(sort.props.value, 'updated')
+  const header = tab().children.find(node => node?.props?.className === 'dsh-autofit-tab-head')
+  header.children.find(n => n?.props?.['aria-label'] === 'tabSort').props.onChange({ target: { value: 'updated' } })
+  tab()
+  await flush()
+  assert.equal(queries.at(-1).sort, 'updated')
+  assert.equal(queries.at(-1).offset, 0)
+  assert.ok(findNode(tab(), 'span', '2025-01-01'))
+})

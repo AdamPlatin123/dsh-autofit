@@ -161,7 +161,7 @@ test('loadSource: fresh load writes the cache; a 304 reuses it', async () => {
     assert.ok(first.offerings.length >= 5)
     assert.ok(first.offerings.every((o) => o.sourceId === 'who'))
     const cache = JSON.parse(readFileSync(path.join(dataDir, 'sources-cache', 'who.json'), 'utf8'))
-    assert.equal(cache.v, 4)
+    assert.equal(cache.v, 5)
     assert.equal(cache.offerings.length, first.offerings.length)
 
     const second = await loadSource(source, { dataDir, now: () => NOW() + 1000, hostVersion: '0.2.1-rc.2' })
@@ -556,4 +556,34 @@ test('fetchOptionsFor: user indexes refuse redirects and get the long body timeo
   assert.deepEqual(fetchOptionsFor({ kind: 'user-index' }, {}), { fetch: undefined, redirect: 'error', timeoutMs: USER_INDEX_TIMEOUT_MS })
   assert.equal(fetchOptionsFor({ kind: 'user-index' }, { timeoutMs: 500 }).timeoutMs, 500, 'an explicit timeout wins')
   assert.deepEqual(fetchOptionsFor({ kind: 'builtin-index' }, {}), { fetch: undefined, redirect: 'follow' })
+})
+
+test('resident indexes and Radar use their own conditional validators with no body rewrite', async t => {
+  const dataDir = tmp()
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }))
+  for (const [kind, body, key] of [['user-index', FORMAT1, 'offerings'], ['radar-overlay', RADAR, 'radar']]) {
+    const source = { id: 'fast-' + kind, kind, urls: [base + '/live'] }
+    reset({ '/live': json(body, { etag: '"body"' }) })
+    const first = await loadSource(source, { dataDir, now: NOW })
+    const file = path.join(dataDir, 'sources-cache', source.id + '.json')
+    const raw = readFileSync(file, 'utf8')
+    let fromDisk
+    const second = await loadSource(source, { dataDir, now: () => NOW() + 1, onCache: stale => { fromDisk = stale[key] } })
+    assert.equal(second[key], fromDisk)
+    assert.equal(readFileSync(file, 'utf8'), raw)
+    const previous = { id: source.id, kind, ...second }
+    rmSync(file)
+    const third = await loadSource(source, { dataDir, previous, now: () => NOW() + 2 })
+    assert.equal(hits.at(-1).inm, '"body"')
+    assert.equal(third[key], fromDisk, 'same resident snapshot')
+    assert.equal(third.meta.okAt, NOW() + 2)
+    assert.equal(existsSync(file), false)
+    const changed = await loadSource({ ...source, id: 'another-' + kind }, { dataDir, previous })
+    assert.equal(hits.at(-1).inm, null, 'different source cannot reuse a validator')
+    assert.notEqual(changed[key], fromDisk)
+    if (kind === 'user-index') {
+      await loadSource(source, { dataDir, previous, hostVersion: '0.3.0-rc.3' })
+      assert.equal(hits.at(-1).inm, null, 'host-specific decisions are not interchangeable')
+    }
+  }
 })
