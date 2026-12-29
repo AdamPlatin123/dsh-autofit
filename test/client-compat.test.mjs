@@ -517,6 +517,17 @@ async function marketClient(item) {
   }
 }
 
+test('catalog cards and details retain the registry that was visible when opened', async () => {
+  const registry = 'https://registry.npmjs.org/'
+  const { tab, calls, viewDetail } = await marketClient({ ...marketOffer, install: { kind: 'npm', registry } })
+  for (const view of [tab(), viewDetail()]) {
+    findNode(view, 'button', 'tabInstall').props.onClick({})
+    await flush()
+    assert.equal(calls.at(-1).path, '/api/autofit/job/start')
+    assert.equal(calls.at(-1).body.registry, registry)
+  }
+})
+
 test('DSH source selection keeps the chosen offer and invalidates on native market changes', async () => {
   const { tab, calls, catalog, listeners, viewDetail } = await marketClient(marketOffer)
   assert.equal(findNode(tab(), 'span', 'Selected index').props.title, market.url)
@@ -530,7 +541,7 @@ test('DSH source selection keeps the chosen offer and invalidates on native mark
   await flush()
   assert.deepEqual(calls.at(-1), {
     path: '/api/autofit/job/start',
-    body: { key: marketOffer.key, sourceId: market.id, spec: marketOffer.spec, allowBuilds: [] },
+    body: { key: marketOffer.key, sourceId: market.id, spec: marketOffer.spec, registry: null, allowBuilds: [] },
   })
   catalog.items = [{ ...marketOffer, chosenSource: firstSource.id, trust: firstSource.trust }]
   listeners['plugin-market/changed']()
@@ -638,4 +649,51 @@ test('catalog follows a pending first page, sorts within a market and never appe
   assert.equal(queries.at(-1).sort, 'updated')
   assert.equal(queries.at(-1).offset, 0)
   assert.ok(findNode(tab(), 'span', '2025-01-01'))
+})
+
+test('a lost claim can be retried manually when the host returns the same ready job', async () => {
+  const ready = { ...claimable, spec: 'tool@1.0.0', events: [] }
+  const claims = [], installs = [], reports = []
+  let tick
+  const { plugin, tab, mount } = client((path, init) => {
+    const body = JSON.parse(init.body)
+    if (path.endsWith('/list')) return reply({ ok: true, value: [ready] })
+    if (path.endsWith('/start') || path.endsWith('/poll')) return reply({ ok: true, value: ready })
+    if (path.endsWith('/claim')) {
+      claims.push(body.id)
+      if (claims.length === 1) throw Error('offline before dispatch')
+      return reply({ ok: true, value: { claimed: true, job: { ...ready, status: 'installing' } } })
+    }
+    if (path.endsWith('/installed')) {
+      reports.push(body)
+      return reply({ ok: true, value: { ...ready, status: 'installed', installed: body } })
+    }
+    throw Error('Unexpected request: ' + path)
+  }, spec => { installs.push(spec); return { application: 'applied' } }, {
+    setInterval: fn => { tick = fn; return 1 },
+    clearInterval: () => { tick = null },
+  })
+  const dock = findNode(tab(), 'AutofitDock')
+  const render = mount(dock.type)
+  render(dock.props)
+  await flush()
+  await tick()
+  await flush()
+  await tick?.()
+  await flush()
+  assert.equal(plugin.jobs()[0].status, 'failed')
+  assert.deepEqual(claims, [ready.id])
+  assert.deepEqual(installs, [])
+  assert.deepEqual(reports, [])
+
+  findNode(render(dock.props), 'button').props.onClick() // expand the pill
+  const row = findNode(render(dock.props), 'DockJob')
+  findNode(mount(row.type)(row.props), 'button', 'dockRetry').props.onClick()
+  await flush()
+  await tick?.()
+  await flush()
+  assert.deepEqual(claims, [ready.id, ready.id])
+  assert.deepEqual(installs, [ready.result.install])
+  assert.deepEqual(reports, [{ id: ready.id, application: 'applied', error: null }])
+  assert.equal(plugin.jobs()[0].status, 'installed')
 })

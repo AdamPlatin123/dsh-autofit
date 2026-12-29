@@ -147,6 +147,20 @@ test('readShop reads real dsh-plugin-shop entries: npm, git commit, git subdir, 
   assert.deepEqual(declared.description, SHOP.plugins[8].catalog.summary)
 })
 
+test('readShop blocks incompatible versions only when the host is known', () => {
+  const plugin = { source: 'npm', version: '1.0.0' }
+  const data = { schemaVersion: 5, plugins: [
+    { ...plugin, name: 'declared', compatibility: { dsh: '>=0.4.0' }, engines: '*' },
+    { ...plugin, name: 'fallback', engines: '^0.2.0' },
+    { ...plugin, name: 'admitted', engines: '>=0.3.0-0' },
+    { ...plugin, name: 'invalid', engines: 'invalid' },
+    { ...plugin, name: 'unspecified' },
+  ] }
+  const read = hostVersion => readShop(data, { sourceId: 'shop', hostVersion }).offerings.map(o => o.compatible)
+  assert.deepEqual(read('0.3.0-rc.3'), [false, false, undefined, false, undefined])
+  assert.deepEqual(read(), Array(5).fill(undefined))
+})
+
 test('readShop: schema checks, skips, one offering per name + repo + directory', () => {
   assert.throws(() => readShop({ schemaVersion: 4, plugins: [] }, { sourceId: 's' }),
     { name: 'TypeError', message: 'unsupported dsh-plugin-shop schemaVersion' })

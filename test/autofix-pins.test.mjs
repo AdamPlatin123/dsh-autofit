@@ -114,3 +114,17 @@ test('repair downloads the tested version after dist-tag drift and records the p
   }
   assert.deepEqual(requests, [registry + '/@org%2Fp', registry + '/tested.tgz', registry + '/@org%2Fp', registry + '/tested.tgz'])
 })
+
+test('a release asset must describe the expected plugin and version before installation', async () => {
+  const spec = 'https://github.com/team/demo/releases/download/v1.2.3/demo-1.2.3.tgz'
+  const expected = { name: 'demo', version: '1.2.3' }
+  const check = (name, version) => autofitPipeline(spec, {
+    probe: { expected }, probeFn: async value => passed(value, name, version),
+  })
+  assert.equal((await check('demo', '1.2.3')).install, spec)
+  for (const args of [['another', '1.2.3'], ['demo', '1.2.4']]) {
+    const result = await check(...args)
+    assert.equal(result.install, undefined)
+    assert.ok(result.final.codes.includes('trial-mismatch'))
+  }
+})

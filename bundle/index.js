@@ -13,7 +13,7 @@
  *   POST /api/autofit/sources/set      { …change }      enable/disable, trust, priority, add or remove a source;
  *        `{ add: { presetId, trust? } }` adds a preset (URL and title from the preset, trust 'browse' by default)
  *   POST /api/autofit/sources/refresh  { id? }          reload one source (or all) now
- *   POST /api/autofit/job/start        { spec, allowBuilds?, key?, sourceId? }   "Install with autofix" job;
+ *   POST /api/autofit/job/start        { spec, allowBuilds?, key?, sourceId?, registry? }   "Install with autofix" job;
  *        a job naming a browse-only source is refused (409 autofit/untrusted-source)
  *   POST /api/autofit/job/claim        { id, approved? }  reserve a single install across tabs
  *
@@ -415,7 +415,7 @@ export function apply(ctx) {
     expireClaim(job)
     return {
       claimable: true,
-      id: job.id, spec: job.spec, key: job.key ?? null, sourceId: job.sourceId ?? null, status: job.status, createdAt: job.createdAt,
+      id: job.id, spec: job.spec, key: job.key ?? null, sourceId: job.sourceId ?? null, registry: job.registry, status: job.status, createdAt: job.createdAt,
       events: job.events.slice(Math.max(0, since - job.firstEvent)), next: job.firstEvent + job.events.length,
       result: job.result ? { outcome: job.result.outcome, by: job.result.by ?? null, install: job.result.install ?? null,
         reason: text(job.result.reason, 1200), changes: (job.result.changes ?? []).slice(0, 40),
@@ -447,6 +447,7 @@ export function apply(ctx) {
           if (job.sourceId) {
             const gate = await catalogJobGate(job, { verifyEntry: false })
             if (!gate.ok) throw new Error(gate.message)
+            if (gate.expected) trial.expected = gate.expected
             if (job.registry && !trial.expected) {
               trial = await publicNpmArchive(spec, job.registry)
               const latest = await catalogJobGate(job, { verifyEntry: false })
@@ -482,7 +483,7 @@ export function apply(ctx) {
     try { payload = await request.json() } catch { return { error: json(failure('autofit/invalid-json', 'The request body must be JSON.', { field: 'body' }), 400) } }
     if (payload && Object.hasOwn(payload, 'installed')) {
       const { name, version } = payload.installed ?? {}
-      const allowed = detail && !['spec', 'key', 'sourceId', 'allowBuilds'].some(k => Object.hasOwn(payload, k))
+      const allowed = detail && !['spec', 'key', 'sourceId', 'registry', 'allowBuilds'].some(k => Object.hasOwn(payload, k))
       if (allowed && payload.trial !== true) return { current: { name, version } }
       const pinned = allowed ? await watcher.resolveInstalled(name, version) : null
       if (!pinned) return { error: json(failure('autofit/unknown-origin', 'Cannot confirm the installed version and its original source.'), 400) }
@@ -493,7 +494,7 @@ export function apply(ctx) {
     const spec = raw.trim()
     if (/^autofit:/i.test(spec)) {
       const invalid = () => ({ error: json(failure('autofit/invalid-intent', 'Expected only an exact Autofit market request in job/start.'), 400) })
-      if (!allowIntent || raw !== spec || Object.hasOwn(payload, 'key') || Object.hasOwn(payload, 'sourceId') ||
+      if (!allowIntent || raw !== spec || Object.hasOwn(payload, 'key') || Object.hasOwn(payload, 'sourceId') || Object.hasOwn(payload, 'registry') ||
         (Object.hasOwn(payload, 'allowBuilds') && (!Array.isArray(payload.allowBuilds) || payload.allowBuilds.length))) return invalid()
       let intent
       try { intent = parseMarketIntent(spec) } catch { return invalid() }
@@ -509,23 +510,26 @@ export function apply(ctx) {
       if (config.find(s => s.id === preset.sourceId)?.enabled === false)
         return { error: json(failure('autofit/inactive-source', 'This catalog source is not active.'), 409) }
       const stale = () => ({ error: json(failure('autofit/stale-offer', 'Refresh the catalog and select one exact offer from this source.'), 409) })
-      let key = null
+      let key = null, registry = null
       for (const item of catalog.merged?.index.items ?? []) {
         for (const offer of item.offers) {
           if (offer.sourceId !== preset.sourceId || offer.install?.spec !== intent.spec) continue
           if (key !== null) return stale()
           key = item.key
+          registry = offer.install.registry ?? null
         }
       }
       if (!key) return stale()
-      return { key, sourceId: preset.sourceId, spec: intent.spec, allowBuilds: [] }
+      return { key, registry, sourceId: preset.sourceId, spec: intent.spec, allowBuilds: [] }
     }
     if (!spec || spec.length > 2000 || spec.startsWith('-')) return { error: json(failure('autofit/invalid-spec', 'A plugin spec (not an option) of at most 2000 characters is required.', { field: 'spec' }), 400) }
     const allowBuilds = Array.isArray(payload?.allowBuilds) ? payload.allowBuilds.filter((b) => typeof b === 'string' && /^(@[\w.-]+\/)?[\w.-]+$/.test(b)).slice(0, 20) : []
     // A job started from a catalog card names the item key and the offer's source.
     const key = payload?.key ?? null
     const sourceId = payload?.sourceId ?? null
-    return { spec, allowBuilds, key, sourceId }
+    // A client can assert the registry it saw, never choose a new registry for a free-form job.
+    const registry = sourceId == null ? null : payload?.registry ?? null
+    return { spec, allowBuilds, key, sourceId, registry }
   }
 
   // The Host process does not carry DSH_PROFILE_DIR (that is set for agent shell calls); ProfileContext does.
@@ -819,7 +823,8 @@ export function apply(ctx) {
       const b = await body(request)
       const job = jobs.get(String(b?.id ?? ''))
       if (!job) return json(failure('autofit/no-job', 'Unknown job.'), 404)
-      job.controller.abort()
+      // A decline in a stale window cannot revoke another window's claim or suppress its receipt.
+      if (['queued', 'running', 'review', 'ready'].includes(job.status)) job.controller.abort()
       // Cancelling a repair under review is declining it: it is never installed, not even after a reload.
       if (['queued', 'review', 'ready'].includes(job.status)) job.status = 'cancelled'
       return json({ ok: true, value: jobView(job, job.firstEvent + job.events.length) })

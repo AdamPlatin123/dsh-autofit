@@ -174,7 +174,8 @@ test('live evidence requires matching name, version, dependency, entry identity,
 
 test('a repeated or missing module identity cannot count as positive activation evidence', async () => {
   const duplicate = { ...active[0], enabled: false }
-  for (const entries of [[...active, duplicate], [duplicate, ...active]]) {
+  const previous = { ...active[0], moduleName: 'previous-module' }
+  for (const entries of [[...active, duplicate], [duplicate, ...active], [...active, previous], [previous, ...active]]) {
     assert.deepEqual(await hostEvidence(manager({}, entries), name, version), { state: 'partial', total: 2, active: 1 })
   }
   const repeated = manager({ rows: [rows[0], rows[0]] })
@@ -185,6 +186,22 @@ test('a repeated or missing module identity cannot count as positive activation 
   const [bundle] = await duringUpdate.listBundles()
   duringUpdate.listBundles = () => [bundle, { ...bundle, version: '3.0.0' }]
   assert.equal(await hostEvidence(duringUpdate, name, version), null)
+})
+
+test('active entries from before a restart cannot prove the newly installed version is running', async t => {
+  const { watcher, plugin } = setup(t)
+  const running = manager()
+  const next = '1.2.4'
+  plugin(name, { ...pkg, version: next })
+  // DSH reads the new bundle manifest from disk but keeps the old fibers until restart.
+  const updated = { listBundles: manager({ version: next }).listBundles, listPlugins: running.listPlugins }
+  const report = await installedReport({ watcher, manager: updated, name, version: next, dsh })
+  assert.equal(report.spec, name + '@' + next)
+  assert.equal(report.current.state, 'active')
+  assert.equal(report.current.active, 2)
+  assert.equal(report.current.total, 2)
+  assert.equal(report.verdict, 'inconclusive')
+  assert.equal(report.current.runtimeVersion, null)
 })
 
 test('a real profile snapshot is distinct from a running Host and never leaks the source or filesystem paths', async t => {
@@ -201,6 +218,7 @@ test('a real profile snapshot is distinct from a running Host and never leaks th
   assert.equal(offline.current.dsh, dsh)
   assert.equal(offline.current.gate, inspectManifest(pkg, { dsh }).host.gate)
   assert.equal(offline.current.state, 'unknown')
+  assert.equal(offline.current.runtimeVersion, null)
   assert.equal(offline.verdict, 'inconclusive')
   assert.equal(offline.canTrial, true)
   assert.equal(offline.spec, name + '@' + version)
@@ -216,7 +234,8 @@ test('a real profile snapshot is distinct from a running Host and never leaks th
   const live = await installedReport({ ...input, manager: manager({ source: privateURL }) })
   assert.equal(live.current.origin, 'remote')
   assert.equal(live.current.state, 'active')
-  assert.equal(live.verdict, 'installed')
+  assert.equal(live.current.runtimeVersion, null)
+  assert.equal(live.verdict, 'inconclusive')
   assert.equal(live.canTrial, false)
   assert.doesNotMatch(JSON.stringify(live), /user:secret|private\.invalid|fingerprint|archive\.tgz|node_modules/)
   assert.equal(JSON.stringify(live).includes(dir), false)
@@ -227,11 +246,12 @@ test('runtime-only records do not grant trial rights or turn disabled, partial o
   profile({})
   const input = { watcher, name, version }
   assert.equal(await installedReport(input), null)
-  for (const [runtime, state, verdict] of [[manager(), 'active', 'installed'], [manager({}, active.slice(1)), 'partial', 'inconclusive'],
+  for (const [runtime, state, verdict] of [[manager(), 'active', 'inconclusive'], [manager({}, active.slice(1)), 'partial', 'inconclusive'],
     [manager({ error: { message: 'private diagnostics' } }), 'failed', 'fail'], [manager({ enabled: false }), 'disabled', 'inconclusive'],
     [manager({ availability: 'missing' }), 'missing', 'fail']]) {
     const report = await installedReport({ ...input, manager: runtime })
     assert.equal(report.current.state, state)
+    assert.equal(report.current.runtimeVersion, null)
     assert.equal(report.current.origin, 'host')
     assert.equal(report.current.dsh, null)
     assert.equal(report.verdict, verdict)

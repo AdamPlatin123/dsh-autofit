@@ -252,7 +252,7 @@ window.__ModuleLoader__.load({
         bundleSectionDescription: '先读取当前配置中的包和宿主加载状态，不重新下载。可复现来源还可单独试装。',
         installedTrial: '在临时 Web 环境复测（会执行插件代码）',
         liveHint: '当前宿主 · {profile} · {state} · 活动条目 {count} · 版本声明 {gate}。客户端和业务功能需另行验证。',
-        liveActive: '宿主已加载', liveFailed: '加载失败', liveMissing: '包缺失', liveDisabled: '未启用', livePartial: '部分条目未加载', liveUnknown: '无法确认加载状态',
+        liveActive: '匹配条目活动，运行版本未确认', liveFailed: '加载失败', liveMissing: '包缺失', liveDisabled: '未启用', livePartial: '部分条目未加载', liveUnknown: '无法确认加载状态',
         bundleUnknownOrigin: '无法核实这个包的安装来源或版本。请在 Autofit 中手动指定原始安装地址。',
         bundleCheck: 'Autofit 检查',
         bundleChecking: '正在检查…',
@@ -492,7 +492,7 @@ window.__ModuleLoader__.load({
         bundleSectionDescription: 'Check this profile and Host without downloading or reinstalling. Reproducible sources offer a separate trial.',
         installedTrial: 'Retest in a temporary Web profile (executes plugin code)',
         liveHint: 'Current Host · {profile} · {state} · active rows {count} · version declarations {gate}. Client and features still need verification.',
-        liveActive: 'Host loaded', liveFailed: 'Load failed', liveMissing: 'Missing', liveDisabled: 'Disabled', livePartial: 'Not fully loaded', liveUnknown: 'Unconfirmed',
+        liveActive: 'Matching entries active, running version unverified', liveFailed: 'Load failed', liveMissing: 'Missing', liveDisabled: 'Disabled', livePartial: 'Not fully loaded', liveUnknown: 'Unconfirmed',
         bundleUnknownOrigin: 'Cannot verify the installed source or version. Specify the original install target manually in Autofit.',
         bundleCheck: 'Autofit check',
         bundleChecking: 'Checking…',
@@ -1513,7 +1513,7 @@ window.__ModuleLoader__.load({
           if (block) return
           const from = rectOf(event.currentTarget)
           if (close) close()
-          void startAutofitJob(item.spec, null, { from, key: item.key, sourceId: item.chosenSource })
+          void startAutofitJob(item.spec, null, { from, key: item.key, sourceId: item.chosenSource, registry: item.install && item.install.registry })
         },
       }, t(block || 'tabInstall'))
     }
@@ -2015,6 +2015,37 @@ window.__ModuleLoader__.load({
       } finally { localInstalls.delete(job.id) }
     }
 
+    async function retryJob(job) {
+      const last = job.events[job.events.length - 1]
+      if (!job.claimable || !last || last.type !== 'claim-failed') {
+        return startAutofitJob(job.spec, null, { expand: true, key: job.key, sourceId: job.sourceId, registry: job.registry })
+      }
+      // A lost reply does not tell us whether a claim reached the Host. On an explicit
+      // retry, recover this job only. Never start a second trial or replay a completed install.
+      const r = await postJson(JOB.poll, { id: job.id, since: job.next || 0 })
+      if (!dock.jobs.includes(job)) return
+      if (!r.ok) {
+        if (r.error && r.error.code === 'autofit/no-job') upsertJob({ id: job.id, status: 'failed', events: [{ type: 'job-lost' }] }, true)
+        return
+      }
+      const current = r.value
+      if (!current || current.id !== job.id) return
+      if (current.status === 'ready' || current.status === 'review') {
+        if (current.claimable !== true || !current.result || !job.result || current.result.install !== job.result.install) return
+        attemptedInstalls.delete(job.id)
+      } else if (!canObserveInstall(current.status)) return
+      const next = upsertJob(current, true)
+      if (next.status === 'ready') await installReady(next)
+      else if (next.status === 'installing') ensurePolling()
+    }
+
+    async function cancelJob(id) {
+      const r = await postJson(JOB.cancel, { id })
+      if (!r.ok || !r.value || r.value.id !== id) return
+      const next = upsertJob(r.value, true)
+      if (next.status === 'installing') ensurePolling()
+    }
+
     async function applyJob(job, target) {
       const manager = pluginManagerRemote
       let application = null
@@ -2137,7 +2168,7 @@ window.__ModuleLoader__.load({
       // The pill appears at the click, before the host answers: a placeholder row stands in until the job id arrives.
       const tempId = `pending-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
       // A job from a catalog card names its item and source; the Host refuses browse-only sources (trust gate).
-      const origin = { key: (opts && opts.key) || null, sourceId: (opts && opts.sourceId) || null }
+      const origin = { key: (opts && opts.key) || null, sourceId: (opts && opts.sourceId) || null, registry: (opts && opts.registry) || null }
       upsertJob({ id: tempId, spec, ...origin, status: 'queued', events: [] })
       setDock({ open: true, minimized: !expand, pop: expand ? dock.pop : Date.now() })
       if (!expand) flyToPill(opts && opts.from)
@@ -2315,11 +2346,11 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dsh-autofit-dock-foot' },
           h('span', { style: { flex: 1 } }),
           job.status === 'queued' || job.status === 'running'
-            ? h('button', { type: 'button', className: 'dsh-autofit-btn', onClick: () => void postJson(JOB.cancel, { id: job.id }).then((r) => r.ok && upsertJob(r.value, true)) }, t('dockCancel')) : null,
-          approval ? h('button', { type: 'button', className: 'dsh-autofit-btn dsh-autofit-btn-primary', onClick: () => void startAutofitJob(job.spec, approval.packages, { expand: true, key: job.key, sourceId: job.sourceId }) }, t('dockApprove')) : null,
-          review ? h('button', { type: 'button', className: 'dsh-autofit-btn', onClick: () => void postJson(JOB.cancel, { id: job.id }).then((r) => r.ok && upsertJob(r.value, true)) }, t('dockDecline')) : null,
+            ? h('button', { type: 'button', className: 'dsh-autofit-btn', onClick: () => void cancelJob(job.id) }, t('dockCancel')) : null,
+          approval ? h('button', { type: 'button', className: 'dsh-autofit-btn dsh-autofit-btn-primary', onClick: () => void startAutofitJob(job.spec, approval.packages, { expand: true, key: job.key, sourceId: job.sourceId, registry: job.registry }) }, t('dockApprove')) : null,
+          review ? h('button', { type: 'button', className: 'dsh-autofit-btn', onClick: () => void cancelJob(job.id) }, t('dockDecline')) : null,
           review ? h('button', { type: 'button', className: 'dsh-autofit-btn dsh-autofit-btn-primary', onClick: () => void installReady(job, true) }, t('dockInstallReviewed')) : null,
-          !busy && !approval && !review && job.status !== 'installed' ? h('button', { type: 'button', className: 'dsh-autofit-btn', onClick: () => void startAutofitJob(job.spec, null, { expand: true, key: job.key, sourceId: job.sourceId }) }, t('dockRetry')) : null,
+          !busy && !approval && !review && job.status !== 'installed' ? h('button', { type: 'button', className: 'dsh-autofit-btn', onClick: () => void retryJob(job) }, t('dockRetry')) : null,
           !busy ? h('button', { type: 'button', className: 'dsh-autofit-btn', onClick: () => dismissJob(job.id) }, t('dockDismiss')) : null))
     }
 

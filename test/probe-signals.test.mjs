@@ -117,6 +117,37 @@ test('L1: a successful dependency installation can still omit the actual DSH lay
   assert.deepEqual(platform.codes, ['unsupported-platform'])
 })
 
+test('L2 host: a skipped target layer fails even if the web server stays up', () => {
+  const url = 'http://127.0.0.1:31234'
+  const skip = 'dsh: skipping profile bundle "@lab/demo": Error: missing patch'
+  const log = [
+    'dsh: skipping profile bundle "@lab/demo-old": Error: other failure',
+    '\x1b[33m' + skip + '\x1b[0m',
+    skip,
+    'dsh web: ' + url,
+  ].join('\r\n')
+  const result = parseBoot(log, '@lab/demo')
+  assert.equal(result.url, url)
+  assert.equal(result.fatal, false)
+  assert.deepEqual(result.hostFailures, [
+    { entry: null, package: '@lab/demo', error: skip, codes: ['load-unverified'] },
+  ])
+})
+
+test('L2 host: a skipped unrelated layer does not implicate the requested plugin', () => {
+  const log = [
+    'dsh: skipping profile bundle "@lab/demo-extra": Error: @lab/demo did not activate',
+    'dsh: skipping profile bundle "other": StartupError: @lab/demo',
+    'dsh web: http://127.0.0.1:31234',
+  ].join('\n')
+  const result = parseBoot(log, '@lab/demo')
+  assert.deepEqual(result.hostFailures, [])
+  assert.equal(result.unattributed, false)
+  assert.equal(result.fatal, false)
+  const warning = '\ndsh: warning: 1 entry did not activate\nworker (@lab/demo): Error: bad'
+  assert.equal(parseBoot(log + warning, '@lab/demo').hostFailures[0].entry, 'worker')
+})
+
 test('L2 host: grouped required failures preserve package, entry and multiple missing services', () => {
   const result = parseBoot([
     'dsh: startup failed: 2 required plugins did not activate',

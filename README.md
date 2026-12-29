@@ -4,13 +4,13 @@ DSH 插件适配工具。升级前可以离线对比声明，安装前可以在�
 
 [版本覆盖、证据与验证方法](docs/compatibility.md) · [逐标签记录](lib/contracts.json)
 
-**当前分支为 0.6.0-rc.2 候选版**。直接从 npm 安装得到的是已发布版本。本文的跨版本预检、官方市场联动增强、安装后现场检查和 DSH Go 面板需使用候选包。组合包声明的 DSH 下限为 `0.1.5-0`，具体入口依赖宿主能力。更早版本仍可用离线命令分析。
+**当前源码为 0.6.0-rc.3 候选版**。直接从 npm 安装得到的是已发布版本。本文的跨版本预检、官方市场联动增强、安装后现场检查和 DSH Go 面板需使用候选包。组合包声明的 DSH 下限为 `0.1.5-0`，具体入口依赖宿主能力。更早版本仍可用离线命令分析。
 
 [官方市场与前十个社区来源](docs/markets.md) · [网站接入「用 Autofit 安装」](docs/market-button.md) · [DSH Go](docs/DSH-Go.md)
 
 ### 与插件雷达配合使用
 
-先在 [DSH Plugin Radar](https://adamplatin123.github.io/dsh-plugin-radar/) 查看插件的历史运行记录，再用 Autofit 对目标版本做本机检查。目录中显示的[雷达判定](https://github.com/AdamPlatin123/dsh-plugin-radar/blob/main/docs/api.md)带数据日期。已安装详情另外显示当前配置、宿主版本和活动条目数。检查不会向 Radar 上传本机记录。
+先在 [DSH Plugin Radar](https://adamplatin123.github.io/dsh-plugin-radar/) 查看插件的历史运行记录，再用 Autofit 对目标版本做本机检查。目录中显示的[雷达判定](https://github.com/AdamPlatin123/dsh-plugin-radar/blob/main/docs/api.md)带数据日期。已安装详情另外显示当前配置、宿主版本和活动条目数。升级后旧进程可能仍在运行，不能用活动条目数确认实际加载版本。检查不会向 Radar 上传本机记录。
 
 ### 功能
 
@@ -115,7 +115,7 @@ r.codes            // 诊断码，供修复阶梯使用：schema-additional-prop
 - L1 要求目标包已经被选为 profile 里的插件层。宿主退出、目标不明或缺少必要的客户端验证时，不能认定已通过。旧格式分阶段试装记录需要重新执行安装阶段。
 - 启动时只记基线，之后每 60 秒对比直接依赖的声明和实际版本。后台只对来源可复核的普通 npm 依赖和本地目录发起试装，使用实际安装版本或原目录。遇到自定义 registry、别名、Git、归档或工作区会跳过。后台只做 L1，可能产生下载。用 `DSH_AUTOFIT_BACKGROUND=off` 启动 DSH 可关闭。后台不主动查询新版本或自动升级。
 - 在已安装详情里手动试装还支持可核实的 npm 别名、固定提交的 Git、精确的公共 npm 归档和本地压缩包。读取本地归档需要系统 `tar`，只读取 `package/package.json` 核对名称和版本。归档可能被同版本内容替换。无法核实时仍可查看现场状态。
-- 结果按 profile、宿主、Node、平台和包身份隔离。换版后隐藏旧结果。新版客户端与宿主配合时，同一安装任务只允许一个窗口执行。若 15 分钟仍无确认，需先到插件管理页核对结果。
+- 结果按 profile、宿主、Node、平台和包身份隔离。换版后隐藏旧结果。新版客户端与宿主配合时，同一安装任务只允许一个窗口执行。认领时断网可点重试，客户端先核对原任务，已在安装的任务不会再次执行。若 15 分钟仍无确认，需先到插件管理页核对结果。
 
 ## autofix：修复阶梯
 
@@ -199,7 +199,7 @@ npx dsh-autofit fix <插件 spec> [--allow-builds node-pty] [--json]
 | `/api/autofit/sources/presets` | `{ refreshStars? }` | 按星数排序的预设市场列表，每项带 `alreadyAdded` 和 `sourceId`（已添加时是对应来源的 id，否则 null） |
 | `/api/autofit/sources/set` | `{ id, enabled?, trust?, priority? }` / `{ add: { url, trust?, title? } }` / `{ add: { presetId, trust? } }` / `{ remove: id }` | 修改来源；按 `presetId` 添加时地址和标题取自预设 |
 | `/api/autofit/sources/refresh` | `{ id? }` | 立即重新加载一个或全部来源 |
-| `/api/autofit/job/start` | `{ spec, allowBuilds?, key?, sourceId? }` | 「用 Autofit 安装」；带 `sourceId` 时按上面的信任规则检查 |
+| `/api/autofit/job/start` | `{ spec, allowBuilds?, key?, sourceId?, registry? }` | 目录卡片需传回当时的 `key`、`sourceId` 与 `install.registry`，未指定 registry 时传 `null`。若来源变化则要求刷新并重选。 |
 | `/api/autofit/job/claim` | `{ id, approved? }` | 仅首次认领可执行安装，审核任务要求明确批准 |
 | `/api/autofit/status` | `{ name?, version? }` | 当前安装版本对应的后台 L1 结果 |
 

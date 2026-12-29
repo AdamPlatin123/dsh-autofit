@@ -237,6 +237,9 @@ test('a trusted alternative offer is allowed only for the exact spec and active 
   const merged = { index: { items: [{ name: 'demo', key: input.key, offers }] }, generations: new Map([[source.id, 1]]) }
   const states = new Map([[source.id, { at: 1, meta: { state: 'ok' }, gen: 1 }]])
   assert.equal(offerGate(input, [source], merged, states, 10).ok, true)
+  const archive = { ...input, spec: 'https://github.com/x/demo/releases/download/v1.0.0/demo-1.0.0.tgz' }
+  offers.push({ sourceId: source.id, version: '1.0.0', install: { kind: 'tarball', spec: archive.spec } })
+  assert.deepEqual(offerGate(archive, [source], merged, states, 10).expected, { name: 'demo', version: '1.0.0' })
   assert.equal(offerGate(input, [source], merged, states, 1e10).ok, false)
   assert.equal(offerGate({ ...input, spec: 'demo@2.0.0' }, [source], merged, states, 10).ok, false)
   assert.equal(await hostOfferMatches(source, { entry: () => listed('demo') }, 'demo', input.spec), true)
@@ -303,7 +306,7 @@ test('market hand-offs use one exact, current, trusted, compatible offer and nev
   for (const spec of ['autofit:', 'AUTOFIT:v1:bad', ' ' + intent, intent + '%00', intent.replace('%40', '@')])
     assert.equal((await start(spec)).error.code, 'autofit/invalid-intent')
   assert.equal((await start(intent + '\u0000')).error.code, 'autofit/invalid-spec')
-  for (const fields of [{ key: 'n:demo' }, { sourceId: null }, { allowBuilds: ['x'] }, { allowBuilds: null }])
+  for (const fields of [{ key: 'n:demo' }, { sourceId: null }, { registry: null }, { allowBuilds: ['x'] }, { allowBuilds: null }])
     assert.equal((await start(intent, fields)).error.code, 'autofit/invalid-intent')
   assert.equal((await start(formatMarketIntent('dshdesk', 'demo@1.0.0'))).error.code, 'autofit/unknown-source')
   assert.equal((await start()).error.code, 'autofit/stale-offer')
@@ -358,7 +361,7 @@ test('native public npm offers pin the trial and claim to one verified tarball, 
   let removed = false
   const { call, fetches } = await harness(t, {
     listIndexes: () => [{ url: HTTP }],
-    search: url => page(url, entries),
+    search: url => page(url, removed ? allowed.map(name => listed(name, version)) : entries),
     entry: (url, name) => removed ? listed(name, version) : entry(name),
   }, await offlineHost(registerHooks, 'pinned-registry-test'), (url, init) => {
     const name = allowed.find(n => metadata(n) === url)
@@ -379,14 +382,21 @@ test('native public npm offers pin the trial and claim to one verified tarball, 
     const wire = catalog.items.find(i => i.name === name)
     assert.equal(wire.spec, name + '@' + version)
     assert.deepEqual(wire.install, { kind: 'npm', registry, pinned: true, repairable: false })
-    return call('job/start', { key: wire.key, sourceId, spec: wire.spec })
+    return call('job/start', { key: wire.key, sourceId, spec: wire.spec, registry: wire.install.registry })
   }
   assert.equal((await start('demo')).error.code, 'autofit/untrusted-source')
   assert.deepEqual(fetches, [])
   assert.equal((await call('sources/set', { id: sourceId, trust: 'trusted' })).ok, true)
 
+  const plain = { spec: 'demo@1.2.3', key: 'n:demo', sourceId }
+  for (const input of [plain, { ...plain, registry: null }, { ...plain, registry: 'https://example.org/' }]) {
+    assert.equal((await call('job/start', input)).error?.code, 'autofit/stale-offer')
+  }
+  assert.deepEqual(fetches, [])
+
   async function run(name) {
     const response = await start(name)
+    assert.equal(response.value?.registry, registry)
     assert.equal(response.ok, true, name)
     const { id } = response.value
     await new Promise(resolve => setImmediate(resolve))
@@ -418,5 +428,52 @@ test('native public npm offers pin the trial and claim to one verified tarball, 
   const rejected = (await call('job/claim', { id: pending })).value
   assert.equal(rejected.claimed, false)
   assert.equal(rejected.job.status, 'failed')
+  await call('sources/refresh', { id: sourceId })
+  const next = (await call('catalog', { itemKeys: true })).value
+  const demo = next.items.find(i => i.name === 'demo')
+  assert.equal(demo.spec, plain.spec)
+  assert.equal(demo.install.registry, undefined)
+  assert.equal((await start('demo')).error?.code, 'autofit/stale-offer')
+  assert.equal((await call('job/start', plain)).ok, true)
   assert.deepEqual(fetches, allowed.map(metadata))
+})
+
+test('a stale cancel after another window claims a job preserves its install acknowledgement', async t => {
+  const { registerHooks } = await import('node:module')
+  if (!registerHooks) return t.skip('Node 22.15+ required for synchronous offline module hooks')
+  const { call, fetches } = await harness(t, { listIndexes: () => [] }, await offlineHost(registerHooks, 'stale-cancel'))
+  const { id } = (await call('job/start', { spec: 'demo@1.0.0' })).value
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal((await call('job/claim', { id })).value.claimed, true)
+
+  // The second window still shows the cancel button from its last poll.
+  const cancelled = await call('job/cancel', { id })
+  assert.equal(cancelled.ok, true)
+  assert.equal(cancelled.value.status, 'installing')
+  const receipt = await call('job/installed', { id, application: 'applied', error: null })
+  assert.equal(receipt.status, 200)
+  assert.equal(receipt.value.status, 'installed')
+  assert.equal((await call('job/poll', { id })).value.installed.application, 'applied')
+  assert.deepEqual(fetches, [])
+})
+
+test('a trusted release asset hands its catalog identity to the trial', async t => {
+  const { registerHooks } = await import('node:module')
+  if (!registerHooks) return t.skip('Node 22.15+ required for synchronous offline module hooks')
+  const spec = 'https://github.com/team/demo/releases/download/v1.0.0/demo-1.0.0.tgz'
+  const doc = { schemaVersion: 2, generatedAt: '2026-12-01', plugins: [{
+    name: 'demo', id: 'team/demo', fullName: 'team/demo', type: 'cordis-plugin', sources: [],
+    install: { method: 'release', commands: ['dsh plugin add ' + spec], risky: false },
+  }] }
+  const { call } = await harness(t, { listIndexes: () => [] }, await offlineHost(registerHooks, 'asset-test'), () => Response.json(doc))
+  await call('sources/set', { add: { url: HTTP, trust: 'trusted' } })
+  const catalog = await call('catalog', { itemKeys: true })
+  const [item] = catalog.value.items
+  assert.equal(item.spec, spec)
+  const start = await call('job/start', { key: item.key, sourceId: item.chosenSource, spec })
+  assert.equal(start.ok, true, start.error?.message)
+  await new Promise(resolve => setImmediate(resolve))
+  const { value } = await call('job/poll', { id: start.value.id })
+  const trial = value.events.find(e => e.type === 'offline-trial')
+  assert.deepEqual(trial?.expected, { name: 'demo', version: '1.0.0' })
 })

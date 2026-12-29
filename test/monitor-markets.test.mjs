@@ -208,6 +208,46 @@ test('a GitHub outage never invents a ranking or loses the previous index baseli
   assert.equal(recovered.rows[0].recovered, true)
 })
 
+test('leaving the top markets reports one departure and preserves coverage on re-entry', async () => {
+  const [a, b] = [preset(1), preset(2)]
+  const run = (top, n, previous) => monitorMarkets({
+    ...one, presets: [a, b], previous, fetch: async url => {
+      if (github(url)) return stars(url.endsWith(top.repo) ? 20 : 10)
+      assert.equal(url, top.url)
+      return index(...numbered(n))
+    },
+  })
+  const first = await run(a, 60)
+  const away = await run(b, 30, first.cache)
+  assert.deepEqual(away.dropped, [a.repo])
+  const stillAway = await run(b, 30, away.cache)
+  assert.deepEqual(stillAway.dropped, [])
+  const back = await run(a, 1, stillAway.cache)
+  assert.equal(back.rows[0].previousCount, 60)
+  assert.equal(back.rows[0].error, 'coverage-drop')
+  assert.equal(back.ok, false)
+  const unchanged = await run(a, 60, stillAway.cache)
+  assert.equal(unchanged.rows[0].recovered, false)
+  assert.equal(unchanged.rows[0].delta, 0)
+})
+
+test('retain failed markets only for unchanged presets, even when ranking is unavailable', async () => {
+  const a = preset(1)
+  const first = await monitorMarkets({ ...one, fetch: async url => github(url) ? stars(20) : index(plugin('one')) })
+  const missing = (p, previous) => monitorMarkets({ ...one, presets: [p], previous,
+    fetch: async () => new Response(null, { status: 503 }) })
+  const away = await missing(a, first.cache)
+  for (const replacement of [{ ...a, url: a.url + '/' }, { ...a, format: 'shop-pointer' }, { ...a, repo: 'org/new' }]) {
+    assert.deepEqual((await missing(replacement, away.cache)).cache.markets, {})
+  }
+  const stillAway = await missing(a, away.cache)
+  assert.deepEqual(stillAway.dropped, [])
+  const back = await monitorMarkets({ ...one, previous: stillAway.cache,
+    fetch: async url => github(url) ? stars(20) : new Response(null, { status: 304 }) })
+  assert.equal(back.rows[0].unchanged, true)
+  assert.equal(back.rows[0].recovered, true)
+})
+
 test('a real community adapter can be monitored while a changed format is flagged', async () => {
   const body = readFileSync(new URL('./fixtures/sources/community/awesome-plugins.json', import.meta.url))
   const result = await monitorMarkets({

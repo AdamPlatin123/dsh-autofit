@@ -87,24 +87,36 @@ export async function monitorMarkets({
   const { unique, ranked, errors, snapshot, complete } = await queryStars(presets, { fetch, token, previous, asOf })
   if (starsOnly) return { snapshot, errors, ok: complete }
 
+  // A market can return to the top ten after several days. Keep its last good summary while
+  // the exact repository, endpoint and format remain configured, even during a GitHub outage.
+  const configured = new Map()
+  const markets = {}
+  const missing = new Set(errors.map(e => e.repo))
+  for (const preset of unique.values()) {
+    const { repo, format } = preset
+    const { key, href } = normalizeSourceUrl(preset.url)
+    if (!href?.startsWith('https://')) throw new Error('Invalid preset URL')
+    const identity = identityOf({ repo, href, format })
+    configured.set(repo, { ...preset, key, href, identity })
+    const last = previous.markets?.[identity]
+    if (last?.repo === repo) {
+      markets[identity] = { repo, good: last.good, failed: missing.has(repo) || !!last.failed, inactive: true }
+    }
+  }
+
   const selected = []
   const seen = new Set()
   for (const { repo, stars } of ranked) {
-    const preset = unique.get(repo.toLowerCase())
-    const { key, href } = normalizeSourceUrl(preset.url)
-    if (!href?.startsWith('https://')) throw new Error('Invalid preset URL')
+    const preset = configured.get(repo)
+    const { key } = preset
     if (seen.has(key)) continue
     seen.add(key)
-    selected.push({ ...preset, href, stars, identity: identityOf({ repo, href, format: preset.format }) })
+    selected.push({ ...preset, stars })
     if (selected.length === limit) break
   }
 
-  // A failed GitHub lookup removes a repository from today's ranking, not its last known good baseline.
-  const missing = new Set(errors.map(e => e.repo))
-  const markets = Object.fromEntries(Object.entries(previous.markets ?? {})
-    .filter(([, record]) => missing.has(record.repo)).map(([id, record]) => [id, { ...record, failed: true }]))
   const rows = await pool(selected, 2, async p => {
-    const last = previous.markets?.[p.identity]
+    const last = markets[p.identity]
     const old = last?.good ?? (asOf >= seed.asOf ? initial.get(p.identity) : undefined)
     const { summary, unchanged, error } = await inspect(p, old, fetch, timeoutMs, reader)
     // Keep a bad response out of both the comparison baseline and the next conditional request.
@@ -120,7 +132,7 @@ export async function monitorMarkets({
   })
   const healthy = rows.filter(row => !row.error).length
   const github = Object.fromEntries(ranked.map(({ repo, stars, etag }) => [repo, { stars, etag }]))
-  const dropped = Object.values(previous.markets ?? {}).filter(m => !rows.some(r => r.repo === m.repo)).map(m => safe(m.repo))
+  const dropped = Object.values(previous.markets ?? {}).filter(m => !m.inactive && !rows.some(r => r.repo === m.repo)).map(m => safe(m.repo))
   return { ok: complete && healthy === limit, limit, healthy, snapshot, errors, rows, dropped, cache: { github, markets } }
 }
 

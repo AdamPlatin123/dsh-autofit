@@ -264,6 +264,41 @@ test('loadSource: dsh-plugin-shop pointer → data, sha256 checked, unchanged da
   }
 })
 
+for (const format of ['shop-data', 'shop-pointer']) {
+  test(`loadSource: ${format} applies host compatibility to fresh and cached offers without a second data download`, async t => {
+    const dataDir = tmp()
+    t.after(() => rmSync(dataDir, { recursive: true, force: true }))
+    const pointer = JSON.stringify({ schemaVersion: 5, plugins: { url: 'data', sha256: sha256(SHOP) } })
+    const direct = format === 'shop-data'
+    reset({ '/shop': json(direct ? SHOP : pointer, { etag: '"shop"' }), '/data': json(SHOP) })
+    const source = { id: 'shop', kind: 'user-index', urls: [base + '/shop'] }
+    const opts = { dataDir, hostVersion: '0.2.1-rc.2', now: NOW }
+    const fresh = await loadSource(source, opts)
+    assert.equal(fresh.meta.format, format)
+    const file = path.join(dataDir, 'sources-cache', 'shop.json')
+    const old = JSON.parse(readFileSync(file, 'utf8'))
+    // Earlier releases stored the ranges without evaluating them.
+    for (const o of old.offerings) delete o.compatible
+    writeFileSync(file, JSON.stringify(old))
+    let preview
+    const cached = await loadSource(source, { ...opts, onCache: r => { preview = r.offerings } })
+    assert.equal(cached.meta.state, 'ok')
+    assert.equal(cached.offerings, preview)
+    assert.equal(hits.at(-1).inm, '"shop"')
+    assert.deepEqual(hits.map(h => h.url), direct ? ['/shop', '/shop'] : ['/shop', '/data', '/shop'])
+    for (const result of [fresh, cached]) {
+      assert.equal(result.offerings[1].compatible, undefined)
+      assert.equal(result.offerings[3].compatible, false)
+    }
+    if (!direct) {
+      reset({ '/shop': json(pointer) })
+      const reused = await loadSource(source, opts)
+      assert.deepEqual(hits.map(h => h.url), ['/shop'])
+      assert.equal(reused.offerings[3].compatible, false)
+    }
+  })
+}
+
 test('loadSource: radar repos and the radar overlay', async () => {
   const dataDir = tmp()
   try {
